@@ -14,7 +14,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.matetube.hdr.databinding.ActivityPlayerBinding
-import `is`.xyz.mpv.MPVLib
+import dev.jdtech.mpv.MPVLib
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -194,13 +194,13 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             HdrRenderMode.VULKAN_HDR10 -> {
                 MPVLib.setOptionString("vo", "null")
                 MPVLib.setOptionString("gpu-api", "vulkan")
-                MPVLib.setOptionString("gpu-context", "android")
+                MPVLib.setOptionString("gpu-context", "auto")
                 MPVLib.setOptionString("target-colorspace-hint", "yes")
             }
             HdrRenderMode.VULKAN_P3_TONEMAP -> {
                 MPVLib.setOptionString("vo", "null")
                 MPVLib.setOptionString("gpu-api", "vulkan")
-                MPVLib.setOptionString("gpu-context", "android")
+                MPVLib.setOptionString("gpu-context", "auto")
                 MPVLib.setOptionString("target-colorspace-hint", "no")
                 MPVLib.setOptionString("target-prim", "display-p3")
                 MPVLib.setOptionString("hdr-compute-peak", "yes")
