@@ -1,11 +1,13 @@
 package com.matetube.hdr
 
 import android.content.Context
+import android.webkit.CookieManager
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import kotlin.math.abs
 
 data class StreamFormat(
@@ -55,6 +57,17 @@ data class ExtractedVideo(
 
 object YouTubeExtractor {
 
+    private data class CookieExport(
+        val file: File?,
+        val isLoggedIn: Boolean
+    )
+
+    private data class ExtractionStrategy(
+        val name: String,
+        val clientArgs: String?,
+        val useCookies: Boolean
+    )
+
     private val videoIdRegexList = listOf(
         Regex("[?&]v=([a-zA-Z0-9_-]{11})"),
         Regex("youtu\\.be/([a-zA-Z0-9_-]{11})"),
@@ -79,32 +92,114 @@ object YouTubeExtractor {
         }
 
         val url = "https://www.youtube.com/watch?v=$videoId"
-        val jsonText = runDumpJson(url, extraClientArgs = null)
-        var parsed = parseJson(videoId, jsonText)
+        val cookieExport = exportWebViewCookies(context)
 
-        // If default client didn't expose any HDR streams, try tv + ios + web explicitly
-        val hasHdr = parsed.videoStreams.any { it.isHdr }
-        if (!hasHdr) {
+        val strategies = if (cookieExport.isLoggedIn && cookieExport.file != null) {
+            listOf(
+                ExtractionStrategy("tv+web (hesap)", "youtube:player_client=tv,web", useCookies = true),
+                ExtractionStrategy("android_vr", "youtube:player_client=android_vr", useCookies = false),
+                ExtractionStrategy("default (hesap)", null, useCookies = true),
+                ExtractionStrategy("tv_embedded+ios", "youtube:player_client=tv_embedded,ios", useCookies = false)
+            )
+        } else {
+            listOf(
+                ExtractionStrategy("android_vr", "youtube:player_client=android_vr", useCookies = false),
+                ExtractionStrategy("tv_embedded+ios", "youtube:player_client=tv_embedded,ios", useCookies = false),
+                ExtractionStrategy("mweb", "youtube:player_client=mweb", useCookies = false),
+                ExtractionStrategy("default (webview)", null, useCookies = cookieExport.file != null)
+            )
+        }
+
+        var bestFallback: ExtractedVideo? = null
+        var lastError: Exception? = null
+        var sdrAttemptCount = 0
+
+        for (strategy in strategies) {
             try {
-                val altJson = runDumpJson(url, extraClientArgs = "youtube:player_client=tv,ios,web")
-                val altParsed = parseJson(videoId, altJson)
-                if (altParsed.videoStreams.any { it.isHdr } || altParsed.videoStreams.size > parsed.videoStreams.size) {
-                    parsed = altParsed
+                val cookieFile = if (strategy.useCookies) cookieExport.file else null
+                val jsonText = runDumpJson(url, strategy.clientArgs, cookieFile)
+                val parsed = parseJson(videoId, jsonText)
+
+                if (parsed.videoStreams.isNotEmpty()) {
+                    if (parsed.videoStreams.any { it.isHdr }) {
+                        return@withContext parsed
+                    }
+                    if (bestFallback == null || parsed.videoStreams.size > bestFallback.videoStreams.size) {
+                        bestFallback = parsed
+                    }
+                    sdrAttemptCount++
+                    if (sdrAttemptCount >= 2) {
+                        break
+                    }
                 }
-            } catch (_: Exception) {
-                // Keep first valid extraction result
+            } catch (e: Exception) {
+                lastError = e
             }
         }
 
-        parsed
+        if (bestFallback != null) {
+            return@withContext bestFallback
+        }
+
+        throw lastError ?: IllegalStateException("Hiçbir istemci üzerinden akış alınamadı.")
     }
 
-    private fun runDumpJson(url: String, extraClientArgs: String?): String {
+    private fun exportWebViewCookies(context: Context): CookieExport {
+        return try {
+            val cm = CookieManager.getInstance()
+            val rawList = listOf(
+                cm.getCookie("https://www.youtube.com"),
+                cm.getCookie("https://m.youtube.com"),
+                cm.getCookie("https://youtube.com")
+            ).filterNotNull()
+
+            val cookieMap = LinkedHashMap<String, String>()
+            for (raw in rawList) {
+                raw.split(";").forEach { pair ->
+                    val idx = pair.indexOf('=')
+                    if (idx > 0) {
+                        val key = pair.substring(0, idx).trim()
+                        val value = pair.substring(idx + 1).trim()
+                        if (key.isNotEmpty() && !key.contains('\t') && !key.contains('\n') && !value.contains('\n')) {
+                            cookieMap[key] = value
+                        }
+                    }
+                }
+            }
+
+            if (cookieMap.isEmpty()) {
+                return CookieExport(null, false)
+            }
+
+            val authKeys = setOf("SID", "HSID", "SSID", "SAPISID", "__Secure-3PSID", "LOGIN_INFO")
+            val isLoggedIn = cookieMap.keys.any { it in authKeys }
+
+            val sb = StringBuilder("# Netscape HTTP Cookie File\n")
+            for ((k, v) in cookieMap) {
+                sb.append(".youtube.com\tTRUE\t/\tTRUE\t2147483647\t")
+                    .append(k)
+                    .append('\t')
+                    .append(v)
+                    .append('\n')
+            }
+
+            val cookieFile = File(context.cacheDir, "yt_webview_cookies.txt")
+            cookieFile.writeText(sb.toString())
+            CookieExport(cookieFile, isLoggedIn)
+        } catch (_: Exception) {
+            CookieExport(null, false)
+        }
+    }
+
+    private fun runDumpJson(url: String, extraClientArgs: String?, cookieFile: File?): String {
         val request = YoutubeDLRequest(url)
         request.addOption("--dump-single-json")
         request.addOption("--no-playlist")
         request.addOption("--no-warnings")
         request.addOption("--no-check-certificates")
+        if (cookieFile != null && cookieFile.exists() && cookieFile.length() > 30L) {
+            request.addOption("--cookies", cookieFile.absolutePath)
+        }
         if (!extraClientArgs.isNullOrBlank()) {
             request.addOption("--extractor-args", extraClientArgs)
         }
