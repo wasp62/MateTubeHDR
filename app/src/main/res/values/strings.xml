@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MateTube HDR</string>
+    <string name="btn_play_hdr">HDR Oynat</string>
+    <string name="btn_update_ytdlp">yt-dlp Güncelle</string>
+    <string name="auto_intercept_on">Oto HDR: Açık</string>
+    <string name="auto_intercept_off">Oto HDR: Kapalı</string>
+</resources>
