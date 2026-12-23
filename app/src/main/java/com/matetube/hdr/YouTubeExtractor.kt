@@ -6,8 +6,11 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.math.abs
 
 data class StreamFormat(
@@ -57,15 +60,61 @@ data class ExtractedVideo(
 
 object YouTubeExtractor {
 
+    private data class InnerTubeClientProfile(
+        val label: String,
+        val clientName: String,
+        val clientVersion: String,
+        val clientNameHeaderId: String,
+        val userAgent: String,
+        val deviceMake: String,
+        val deviceModel: String,
+        val osName: String,
+        val osVersion: String,
+        val androidSdkVersion: Int? = null
+    )
+
     private data class CookieExport(
         val file: File?,
         val isLoggedIn: Boolean
     )
 
-    private data class ExtractionStrategy(
-        val name: String,
-        val clientArgs: String?,
-        val useCookies: Boolean
+    private val innerTubeProfiles = listOf(
+        InnerTubeClientProfile(
+            label = "InnerTube-VR-1.61",
+            clientName = "ANDROID_VR",
+            clientVersion = "1.61.48",
+            clientNameHeaderId = "28",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            deviceMake = "Oculus",
+            deviceModel = "Quest 3",
+            osName = "Android",
+            osVersion = "12L",
+            androidSdkVersion = 32
+        ),
+        InnerTubeClientProfile(
+            label = "InnerTube-VR-1.56",
+            clientName = "ANDROID_VR",
+            clientVersion = "1.56.21",
+            clientNameHeaderId = "28",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 10; Quest 2 Build/QQ3A.200805.001) gzip",
+            deviceMake = "Oculus",
+            deviceModel = "Quest 2",
+            osName = "Android",
+            osVersion = "10",
+            androidSdkVersion = 29
+        ),
+        InnerTubeClientProfile(
+            label = "InnerTube-iOS",
+            clientName = "IOS",
+            clientVersion = "20.10.4",
+            clientNameHeaderId = "5",
+            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            deviceMake = "Apple",
+            deviceModel = "iPhone16,2",
+            osName = "iPhone",
+            osVersion = "18.3.2.22D82",
+            androidSdkVersion = null
+        )
     )
 
     private val videoIdRegexList = listOf(
@@ -75,6 +124,11 @@ object YouTubeExtractor {
         Regex("/embed/([a-zA-Z0-9_-]{11})"),
         Regex("/live/([a-zA-Z0-9_-]{11})")
     )
+
+    private val codecRegex = Regex("codecs=\"([^\"]+)\"")
+
+    @Volatile
+    private var cachedVisitorData: String? = null
 
     fun extractVideoId(urlOrText: String?): String? {
         if (urlOrText.isNullOrBlank()) return null
@@ -86,40 +140,14 @@ object YouTubeExtractor {
     }
 
     suspend fun extract(context: Context, videoId: String): ExtractedVideo = withContext(Dispatchers.IO) {
-        if (!MateTubeApp.isYoutubeDlReady) {
-            YoutubeDL.getInstance().init(context.applicationContext)
-            MateTubeApp.isYoutubeDlReady = true
-        }
-
-        val url = "https://www.youtube.com/watch?v=$videoId"
-        val cookieExport = exportWebViewCookies(context)
-
-        val strategies = if (cookieExport.isLoggedIn && cookieExport.file != null) {
-            listOf(
-                ExtractionStrategy("tv+web (hesap)", "youtube:player_client=tv,web", useCookies = true),
-                ExtractionStrategy("android_vr", "youtube:player_client=android_vr", useCookies = false),
-                ExtractionStrategy("default (hesap)", null, useCookies = true),
-                ExtractionStrategy("tv_embedded+ios", "youtube:player_client=tv_embedded,ios", useCookies = false)
-            )
-        } else {
-            listOf(
-                ExtractionStrategy("android_vr", "youtube:player_client=android_vr", useCookies = false),
-                ExtractionStrategy("tv_embedded+ios", "youtube:player_client=tv_embedded,ios", useCookies = false),
-                ExtractionStrategy("mweb", "youtube:player_client=mweb", useCookies = false),
-                ExtractionStrategy("default (webview)", null, useCookies = cookieExport.file != null)
-            )
-        }
-
+        val errorLog = mutableListOf<String>()
         var bestFallback: ExtractedVideo? = null
-        var lastError: Exception? = null
-        var sdrAttemptCount = 0
 
-        for (strategy in strategies) {
+        // FAZ 1: Doğrudan yerel InnerTube API (hızlı, web sayfası bot kontrolüne takılmaz)
+        val visitorData = fetchVisitorDataIfNeeded()
+        for (profile in innerTubeProfiles) {
             try {
-                val cookieFile = if (strategy.useCookies) cookieExport.file else null
-                val jsonText = runDumpJson(url, strategy.clientArgs, cookieFile)
-                val parsed = parseJson(videoId, jsonText)
-
+                val parsed = fetchViaInnerTube(videoId, profile, visitorData)
                 if (parsed.videoStreams.isNotEmpty()) {
                     if (parsed.videoStreams.any { it.isHdr }) {
                         return@withContext parsed
@@ -127,13 +155,12 @@ object YouTubeExtractor {
                     if (bestFallback == null || parsed.videoStreams.size > bestFallback.videoStreams.size) {
                         bestFallback = parsed
                     }
-                    sdrAttemptCount++
-                    if (sdrAttemptCount >= 2) {
-                        break
-                    }
+                } else {
+                    errorLog.add("${profile.label}: boş akış")
                 }
             } catch (e: Exception) {
-                lastError = e
+                val msg = e.message?.take(120) ?: e.javaClass.simpleName
+                errorLog.add("${profile.label}: $msg")
             }
         }
 
@@ -141,7 +168,225 @@ object YouTubeExtractor {
             return@withContext bestFallback
         }
 
-        throw lastError ?: IllegalStateException("Hiçbir istemci üzerinden akış alınamadı.")
+        // FAZ 2: Yedek yt-dlp (masaüstü web sayfasını atlayarak)
+        try {
+            if (!MateTubeApp.isYoutubeDlReady) {
+                YoutubeDL.getInstance().init(context.applicationContext)
+                MateTubeApp.isYoutubeDlReady = true
+            }
+
+            val url = "https://www.youtube.com/watch?v=$videoId"
+            val cookieExport = exportWebViewCookies(context)
+
+            val ytdlpPlans = mutableListOf<Pair<String, Pair<String?, File?>>>()
+            ytdlpPlans.add("ytdlp-vr" to ("youtube:player_client=android_vr;player_skip=webpage,configs" to null))
+            if (cookieExport.isLoggedIn && cookieExport.file != null) {
+                ytdlpPlans.add("ytdlp-cookies" to ("youtube:player_client=tv,web" to cookieExport.file))
+            }
+
+            for ((label, cfg) in ytdlpPlans) {
+                try {
+                    val jsonText = runDumpJson(url, cfg.first, cfg.second)
+                    val parsed = parseYtdlpJson(videoId, jsonText)
+                    if (parsed.videoStreams.isNotEmpty()) {
+                        return@withContext parsed
+                    }
+                } catch (e: Exception) {
+                    val msg = e.message?.lines()?.lastOrNull { it.isNotBlank() }?.take(140) ?: "hata"
+                    errorLog.add("$label: $msg")
+                }
+            }
+        } catch (e: Exception) {
+            errorLog.add("ytdlp-init: ${e.message?.take(120)}")
+        }
+
+        throw IllegalStateException(errorLog.joinToString("\n• ", prefix = "• "))
+    }
+
+    private fun fetchVisitorDataIfNeeded(): String? {
+        cachedVisitorData?.let { return it }
+        return try {
+            val profile = innerTubeProfiles.first()
+            val body = JSONObject().apply {
+                put("context", buildClientContext(profile, visitorData = null))
+            }
+            val resp = postJson(
+                endpoint = "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false",
+                profile = profile,
+                visitorData = null,
+                payload = body
+            )
+            val vd = resp.optJSONObject("responseContext")?.optString("visitorData", "")
+            if (!vd.isNullOrBlank()) {
+                cachedVisitorData = vd
+                vd
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun buildClientContext(profile: InnerTubeClientProfile, visitorData: String?): JSONObject {
+        val client = JSONObject().apply {
+            put("clientName", profile.clientName)
+            put("clientVersion", profile.clientVersion)
+            put("deviceMake", profile.deviceMake)
+            put("deviceModel", profile.deviceModel)
+            put("osName", profile.osName)
+            put("osVersion", profile.osVersion)
+            put("hl", "tr")
+            put("gl", "TR")
+            put("userAgent", profile.userAgent)
+            profile.androidSdkVersion?.let { put("androidSdkVersion", it) }
+            if (!visitorData.isNullOrBlank()) {
+                put("visitorData", visitorData)
+            }
+        }
+        return JSONObject().apply {
+            put("client", client)
+        }
+    }
+
+    private fun postJson(
+        endpoint: String,
+        profile: InnerTubeClientProfile,
+        visitorData: String?,
+        payload: JSONObject
+    ): JSONObject {
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 10000
+            readTimeout = 12000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("User-Agent", profile.userAgent)
+            setRequestProperty("X-YouTube-Client-Name", profile.clientNameHeaderId)
+            setRequestProperty("X-YouTube-Client-Version", profile.clientVersion)
+            setRequestProperty("Origin", "https://www.youtube.com")
+            setRequestProperty("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8")
+            if (!visitorData.isNullOrBlank()) {
+                setRequestProperty("X-Goog-Visitor-Id", visitorData)
+            }
+        }
+
+        try {
+            conn.outputStream.use { os ->
+                os.write(payload.toString().toByteArray(Charsets.UTF_8))
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code")
+            }
+            return JSONObject(text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchViaInnerTube(
+        videoId: String,
+        profile: InnerTubeClientProfile,
+        visitorData: String?
+    ): ExtractedVideo {
+        val payload = JSONObject().apply {
+            put("videoId", videoId)
+            put("context", buildClientContext(profile, visitorData))
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+        }
+
+        val root = postJson(
+            endpoint = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            profile = profile,
+            visitorData = visitorData,
+            payload = payload
+        )
+
+        val playability = root.optJSONObject("playabilityStatus")
+        val status = playability?.optString("status", "") ?: ""
+        if (status != "OK") {
+            val reason = playability?.optString("reason", "").orEmpty()
+            throw IllegalStateException("$status ${reason.take(80)}".trim())
+        }
+
+        val title = root.optJSONObject("videoDetails")?.optString("title", "YouTube Video") ?: "YouTube Video"
+        val streamingData = root.optJSONObject("streamingData")
+            ?: throw IllegalStateException("streamingData yok")
+
+        val allFormats = mutableListOf<StreamFormat>()
+        collectInnerTubeFormats(streamingData.optJSONArray("adaptiveFormats"), profile.userAgent, allFormats)
+        collectInnerTubeFormats(streamingData.optJSONArray("formats"), profile.userAgent, allFormats)
+
+        return finalizeExtractedVideo(videoId, title, allFormats)
+    }
+
+    private fun collectInnerTubeFormats(
+        array: JSONArray?,
+        userAgent: String,
+        target: MutableList<StreamFormat>
+    ) {
+        if (array == null) return
+        for (i in 0 until array.length()) {
+            val f = array.optJSONObject(i) ?: continue
+            val directUrl = f.optString("url", "")
+            if (directUrl.isBlank() || !directUrl.startsWith("http")) continue
+
+            val mimeType = f.optString("mimeType", "")
+            val codecs = codecRegex.find(mimeType)?.groupValues?.getOrNull(1).orEmpty()
+            val isVideo = mimeType.startsWith("video/")
+            val isAudio = mimeType.startsWith("audio/")
+
+            val vcodec: String
+            val acodec: String
+            if (isVideo) {
+                val parts = codecs.split(",").map { it.trim() }
+                vcodec = parts.getOrNull(0).orEmpty().ifBlank { "unknown" }
+                acodec = parts.getOrNull(1).orEmpty().ifBlank { "none" }
+            } else if (isAudio) {
+                vcodec = "none"
+                acodec = codecs.ifBlank { "opus" }
+            } else {
+                continue
+            }
+
+            val height = f.optInt("height", 0)
+            val fps = f.optInt("fps", 0)
+            val bitrateKbps = f.optDouble("bitrate", 0.0) / 1000.0
+            val qualityLabel = f.optString("qualityLabel", "")
+
+            val colorInfo = f.optJSONObject("colorInfo")
+            val transfer = colorInfo?.optString("transferCharacteristics", "").orEmpty()
+            val primaries = colorInfo?.optString("primaries", "").orEmpty()
+
+            val dynamicRange = when {
+                transfer.contains("SMPTEST2084", ignoreCase = true) -> "HDR10"
+                transfer.contains("ARIB_STD_B67", ignoreCase = true) -> "HLG"
+                primaries.contains("BT2020", ignoreCase = true) -> "HDR"
+                else -> "SDR"
+            }
+
+            val isHdr = isVideo && isHdrFormat(dynamicRange, vcodec, qualityLabel)
+
+            target.add(
+                StreamFormat(
+                    formatId = f.optInt("itag", 0).toString(),
+                    url = directUrl,
+                    height = height,
+                    fps = fps,
+                    vcodec = vcodec,
+                    acodec = acodec,
+                    dynamicRange = dynamicRange,
+                    isHdr = isHdr,
+                    tbr = bitrateKbps,
+                    ext = if (mimeType.contains("webm")) "webm" else "mp4",
+                    userAgent = userAgent
+                )
+            )
+        }
     }
 
     private fun exportWebViewCookies(context: Context): CookieExport {
@@ -206,12 +451,12 @@ object YouTubeExtractor {
         val response = YoutubeDL.getInstance().execute(request)
         val out = response.out?.trim().orEmpty()
         if (out.isBlank()) {
-            throw IllegalStateException("yt-dlp boş yanıt döndü: ${response.err}")
+            throw IllegalStateException("yt-dlp boş yanıt: ${response.err}")
         }
         return out
     }
 
-    private fun parseJson(videoId: String, jsonText: String): ExtractedVideo {
+    private fun parseYtdlpJson(videoId: String, jsonText: String): ExtractedVideo {
         val root = JSONObject(jsonText)
         val title = root.optString("title", "YouTube Video")
         val formatsJson = root.optJSONArray("formats")
@@ -255,6 +500,14 @@ object YouTubeExtractor {
             )
         }
 
+        return finalizeExtractedVideo(videoId, title, allFormats)
+    }
+
+    private fun finalizeExtractedVideo(
+        videoId: String,
+        title: String,
+        allFormats: List<StreamFormat>
+    ): ExtractedVideo {
         val bestAudio = allFormats
             .filter { it.isAudioOnly && it.url.startsWith("http") }
             .sortedWith(
