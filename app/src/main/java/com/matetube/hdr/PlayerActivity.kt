@@ -15,10 +15,14 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.matetube.hdr.databinding.ActivityPlayerBinding
 import dev.jdtech.mpv.MPVLib
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 
 class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
@@ -37,13 +41,20 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var controlsVisible: Boolean = true
     private var hudVisible: Boolean = true
 
+    private var pendingVideoToPlay: StreamFormat? = null
+    private var pendingAudioToPlay: StreamFormat? = null
+    private var pendingResumeSec: Double = 0.0
+    private var audioAttachedForCurrentVideo: Boolean = false
+    private var playRequestedAtMs: Long = 0L
+    private var lastHttpStatus: String = "bekleniyor"
+
     private var pollJob: Job? = null
     private var hideControlsJob: Job? = null
+    private var httpCheckJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Request true 10-bit HDR window color mode from HarmonyOS/Android
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             window.colorMode = ActivityInfo.COLOR_MODE_HDR
         }
@@ -66,7 +77,6 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         binding.mpvSurface.holder.addCallback(this)
         setupUiControls()
-        initMpvEngine(currentHdrMode)
         loadVideoStreams()
     }
 
@@ -167,19 +177,24 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun initMpvEngine(mode: HdrRenderMode) {
+        if (!isSurfaceReady || !binding.mpvSurface.holder.surface.isValid) {
+            return
+        }
+
         if (isMpvInitialized) {
             destroyMpvEngine()
         }
 
         MPVLib.create(applicationContext)
 
-        // Software 10-bit decode (bypasses HarmonyOS 2048px MediaCodec limit completely)
+        // Yazılımsal 10-bit çözme (HarmonyOS 2048px MediaCodec sınırını atlar)
+        MPVLib.setOptionString("ytdl", "no")
         MPVLib.setOptionString("hwdec", "no")
         MPVLib.setOptionString("vd-lavc-threads", "8")
         MPVLib.setOptionString("vd-lavc-fast", "yes")
         MPVLib.setOptionString("profile", "fast")
 
-        // Network & Android audio/TLS reliability
+        // Ağ, ses ve tampon ayarları
         MPVLib.setOptionString("ao", "audiotrack,opensles")
         MPVLib.setOptionString("tls-verify", "no")
         MPVLib.setOptionString("keep-open", "yes")
@@ -189,16 +204,16 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         MPVLib.setOptionString("demuxer-readahead-secs", "20")
         MPVLib.setOptionString("force-window", "no")
 
-        // Apply selected HDR output pipeline
+        // VO doğrudan init öncesinde ayarlanır (vo=null -> gpu-next geçiş sorununu önler)
         when (mode) {
             HdrRenderMode.VULKAN_HDR10 -> {
-                MPVLib.setOptionString("vo", "null")
+                MPVLib.setOptionString("vo", "gpu-next")
                 MPVLib.setOptionString("gpu-api", "vulkan")
                 MPVLib.setOptionString("gpu-context", "auto")
                 MPVLib.setOptionString("target-colorspace-hint", "yes")
             }
             HdrRenderMode.VULKAN_P3_TONEMAP -> {
-                MPVLib.setOptionString("vo", "null")
+                MPVLib.setOptionString("vo", "gpu-next")
                 MPVLib.setOptionString("gpu-api", "vulkan")
                 MPVLib.setOptionString("gpu-context", "auto")
                 MPVLib.setOptionString("target-colorspace-hint", "no")
@@ -208,7 +223,7 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 MPVLib.setOptionString("target-peak", "600")
             }
             HdrRenderMode.OPENGL_P3 -> {
-                MPVLib.setOptionString("vo", "null")
+                MPVLib.setOptionString("vo", "gpu")
                 MPVLib.setOptionString("gpu-api", "opengl")
                 MPVLib.setOptionString("gpu-context", "android")
                 MPVLib.setOptionString("target-prim", "display-p3")
@@ -219,34 +234,32 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         MPVLib.init()
         isMpvInitialized = true
 
-        if (isSurfaceReady && binding.mpvSurface.holder.surface.isValid) {
-            attachSurfaceAndStartVo(
-                binding.mpvSurface.holder,
-                binding.mpvSurface.width,
-                binding.mpvSurface.height
-            )
+        MPVLib.attachSurface(binding.mpvSurface.holder.surface)
+        val w = binding.mpvSurface.width
+        val h = binding.mpvSurface.height
+        if (w > 0 && h > 0) {
+            MPVLib.setPropertyString("android-surface-size", "${w}x${h}")
         }
+        MPVLib.setPropertyString("force-window", "yes")
+        MPVLib.setPropertyString("vid", "auto")
 
         startTelemetryAndSeekPolling()
-    }
 
-    private fun attachSurfaceAndStartVo(holder: SurfaceHolder, width: Int, height: Int) {
-        if (!isMpvInitialized) return
-        MPVLib.attachSurface(holder.surface)
-        if (width > 0 && height > 0) {
-            MPVLib.setPropertyString("android-surface-size", "${width}x${height}")
+        val pendingVid = pendingVideoToPlay
+        if (pendingVid != null) {
+            val pendingAud = pendingAudioToPlay
+            val resume = pendingResumeSec
+            pendingVideoToPlay = null
+            pendingAudioToPlay = null
+            playStream(pendingVid, pendingAud, resume)
         }
-        MPVLib.setOptionString("force-window", "yes")
-        MPVLib.setPropertyString("vo", currentHdrMode.vo)
-        MPVLib.setPropertyString("vid", "auto")
     }
 
     private fun destroyMpvEngine() {
         pollJob?.cancel()
         if (isMpvInitialized) {
             try {
-                MPVLib.setPropertyString("vo", "null")
-                MPVLib.setOptionString("force-window", "no")
+                MPVLib.setPropertyString("force-window", "no")
                 MPVLib.detachSurface()
                 MPVLib.destroy()
             } catch (_: Exception) {
@@ -285,10 +298,36 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 AlertDialog.Builder(this@PlayerActivity)
                     .setTitle("Akış Çekilemedi")
                     .setMessage(
-                        "YouTube akışı alınırken hata oluştu. Ana ekrandan 'yt-dlp Güncelle' butonuna basıp tekrar dene.\n\nDetay: ${e.localizedMessage}"
+                        "YouTube akışı alınırken hata oluştu.\n\nDetay: ${e.localizedMessage}"
                     )
                     .setPositiveButton("Kapat") { _, _ -> finish() }
                     .show()
+            }
+        }
+    }
+
+    private fun checkStreamHttpStatus(video: StreamFormat) {
+        httpCheckJob?.cancel()
+        lastHttpStatus = "kontrol..."
+        httpCheckJob = lifecycleScope.launch(Dispatchers.IO) {
+            val statusText = try {
+                val conn = (URL(video.url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    setRequestProperty("Range", "bytes=0-1")
+                    video.userAgent?.let { setRequestProperty("User-Agent", it) }
+                }
+                try {
+                    "HTTP ${conn.responseCode}"
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                "Ağ: ${e.javaClass.simpleName}"
+            }
+            withContext(Dispatchers.Main) {
+                lastHttpStatus = statusText
             }
         }
     }
@@ -297,20 +336,28 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         selectedVideoStream = video
         binding.btnQualityPicker.text = video.displayLabel()
         binding.loadingOverlay.visibility = View.VISIBLE
-        binding.tvLoadingStatus.text = "${video.displayLabel()} yükleniyor..."
+        binding.tvLoadingStatus.text = "${video.displayLabel()} hazırlanıyor..."
+        audioAttachedForCurrentVideo = false
+        playRequestedAtMs = System.currentTimeMillis()
+        checkStreamHttpStatus(video)
+
+        if (!isSurfaceReady || !binding.mpvSurface.holder.surface.isValid) {
+            pendingVideoToPlay = video
+            pendingAudioToPlay = audio
+            pendingResumeSec = resumeAtSec
+            return
+        }
 
         if (!isMpvInitialized) {
+            pendingVideoToPlay = video
+            pendingAudioToPlay = audio
+            pendingResumeSec = resumeAtSec
             initMpvEngine(currentHdrMode)
+            return
         }
 
         video.userAgent?.let { ua ->
             MPVLib.setPropertyString("user-agent", ua)
-        }
-
-        // Clear previous external audio and attach synced DASH audio track if video-only
-        MPVLib.command(arrayOf("change-list", "audio-files", "clr", ""))
-        if (video.isVideoOnly && audio != null) {
-            MPVLib.command(arrayOf("change-list", "audio-files", "append", audio.url))
         }
 
         if (resumeAtSec > 1.0) {
@@ -319,6 +366,7 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             MPVLib.setPropertyString("start", "none")
         }
 
+        // Önce yalnızca video URL'ini yükle; ses akışı duration > 0 olduğunda audio-add ile eklenecek
         MPVLib.command(arrayOf("loadfile", video.url, "replace"))
         MPVLib.setPropertyString("pause", "no")
         scheduleHideControls()
@@ -341,11 +389,13 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     prefs.edit().putInt("hdr_render_mode", newMode.id).apply()
                     binding.btnHdrMode.text = newMode.label
 
-                    initMpvEngine(newMode)
                     val vid = selectedVideoStream
                     if (vid != null) {
-                        playStream(vid, extractedVideo?.bestAudio, resumeAtSec = currentPos)
+                        pendingVideoToPlay = vid
+                        pendingAudioToPlay = extractedVideo?.bestAudio
+                        pendingResumeSec = currentPos
                     }
+                    initMpvEngine(newMode)
                 }
                 dialog.dismiss()
             }
@@ -384,12 +434,33 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 val duration = MPVLib.getPropertyString("duration")?.toDoubleOrNull() ?: 0.0
                 val pausedForCache = MPVLib.getPropertyString("paused-for-cache") == "yes"
                 val coreIdle = MPVLib.getPropertyString("core-idle") == "yes"
+                val idleActive = MPVLib.getPropertyString("idle-active") == "yes"
+                val currentVo = MPVLib.getPropertyString("current-vo") ?: "yok"
+                val cachePct = MPVLib.getPropertyString("cache-buffering-state") ?: "-"
+
+                // Video açıldığı anda ayrı ses akışını güvenle ekle
+                val vid = selectedVideoStream
+                val aud = extractedVideo?.bestAudio
+                if (!audioAttachedForCurrentVideo && duration > 0.0 && vid != null && vid.isVideoOnly && aud != null) {
+                    audioAttachedForCurrentVideo = true
+                    MPVLib.command(arrayOf("audio-add", aud.url, "select"))
+                }
 
                 if (timePos > 0.1 && !pausedForCache) {
                     binding.loadingOverlay.visibility = View.GONE
-                } else if (pausedForCache && duration > 0) {
+                } else if (vid != null) {
+                    val elapsedSec = ((System.currentTimeMillis() - playRequestedAtMs) / 1000L).coerceAtLeast(0L)
+                    val voDisplay = if (currentVo.isBlank()) "yok" else currentVo
                     binding.loadingOverlay.visibility = View.VISIBLE
-                    binding.tvLoadingStatus.text = "Önbellek dolduruluyor..."
+                    binding.tvLoadingStatus.text = buildString {
+                        append(vid.displayLabel())
+                        append(" yükleniyor... (${elapsedSec}s)\n")
+                        append("$lastHttpStatus | VO: $voDisplay | Tampon: %$cachePct | Idle: ")
+                        append(if (idleActive) "evet" else "hayır")
+                        if (elapsedSec >= 6L && (idleActive || voDisplay == "yok")) {
+                            append("\nÜstten 'Mod 3: OpenGL ES P3' veya farklı kalite dene.")
+                        }
+                    }
                 }
 
                 if (!isUserSeeking && duration > 0) {
@@ -469,11 +540,23 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         isSurfaceReady = true
-        attachSurfaceAndStartVo(holder, binding.mpvSurface.width, binding.mpvSurface.height)
+        if (!isMpvInitialized) {
+            initMpvEngine(currentHdrMode)
+        } else {
+            MPVLib.attachSurface(holder.surface)
+            val w = binding.mpvSurface.width
+            val h = binding.mpvSurface.height
+            if (w > 0 && h > 0) {
+                MPVLib.setPropertyString("android-surface-size", "${w}x${h}")
+            }
+            MPVLib.setPropertyString("force-window", "yes")
+            MPVLib.setPropertyString("vo", currentHdrMode.vo)
+            MPVLib.setPropertyString("vid", "auto")
+        }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        if (isMpvInitialized) {
+        if (isMpvInitialized && width > 0 && height > 0) {
             MPVLib.setPropertyString("android-surface-size", "${width}x${height}")
         }
     }
@@ -481,9 +564,12 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         isSurfaceReady = false
         if (isMpvInitialized) {
-            MPVLib.setPropertyString("vo", "null")
-            MPVLib.setOptionString("force-window", "no")
-            MPVLib.detachSurface()
+            try {
+                MPVLib.setPropertyString("vo", "null")
+                MPVLib.setPropertyString("force-window", "no")
+                MPVLib.detachSurface()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -495,6 +581,7 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        httpCheckJob?.cancel()
         destroyMpvEngine()
         super.onDestroy()
     }
