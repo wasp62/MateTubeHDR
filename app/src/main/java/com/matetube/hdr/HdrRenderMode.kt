@@ -4,25 +4,41 @@ enum class HdrRenderMode(
     val id: Int,
     val label: String,
     val description: String,
-    val vo: String
+    val vo: String,
+    val gpuApi: String,
+    val gpuContext: String
 ) {
     VULKAN_HDR10(
         id = 0,
         label = "Mod 1: Vulkan HDR10",
         description = "Doğrudan 10-bit BT.2020 PQ/HLG Vulkan çıkışı (Tandem OLED HDR parlaklığı)",
-        vo = "gpu-next"
+        vo = "gpu-next",
+        gpuApi = "vulkan",
+        gpuContext = "auto"
     ),
     VULKAN_P3_TONEMAP(
         id = 1,
         label = "Mod 2: Vulkan P3 Dinamik",
-        description = "HarmonyOS HDR parlaklığını soluklaştırırsa Display-P3 + bt.2446a dinamik ton haritalama",
-        vo = "gpu-next"
+        description = "HarmonyOS HDR parlaklığını soluklaştırırsa Display-P3 + bt.2446a ton haritalama",
+        vo = "gpu-next",
+        gpuApi = "vulkan",
+        gpuContext = "auto"
     ),
-    OPENGL_P3(
+    OPENGL_NEXT_HDR(
         id = 2,
-        label = "Mod 3: OpenGL ES P3",
-        description = "Vulkan uyumsuzluğu durumunda OpenGL ES 10-bit yazılım çözme + P3 renk alanı",
-        vo = "gpu"
+        label = "Mod 3: OpenGL Next HDR",
+        description = "Vulkan açılmazsa OpenGL ES üzerinden gpu-next + libplacebo HDR/P3 motoru",
+        vo = "gpu-next",
+        gpuApi = "opengl",
+        gpuContext = "android"
+    ),
+    OPENGL_CLASSIC(
+        id = 3,
+        label = "Mod 4: OpenGL Klasik",
+        description = "En uyumlu mod: klasik OpenGL ES (vo=gpu) + 10-bit yazılım çözme",
+        vo = "gpu",
+        gpuApi = "opengl",
+        gpuContext = "android"
     );
 
     companion object {

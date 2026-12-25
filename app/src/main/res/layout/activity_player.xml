@@ -34,18 +34,20 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:gravity="center"
             android:text="10-bit HDR akışı çözülüyor..."
             android:textColor="@color/text_primary"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
     </LinearLayout>
 
-    <!-- Live HDR Telemetry HUD (toggleable) -->
+    <!-- Live HDR Telemetry HUD (positioned cleanly below top bar so it never overlaps) -->
     <TextView
         android:id="@+id/tvTelemetryHud"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|start"
-        android:layout_margin="14dp"
+        android:layout_marginStart="16dp"
+        android:layout_marginTop="60dp"
         android:background="@drawable/bg_pill_dark"
         android:fontFamily="monospace"
         android:paddingHorizontal="12dp"
@@ -98,10 +100,23 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/btnPlayerLogs"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_pill_red"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="@string/btn_logs"
+                android:textColor="@color/text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
                 android:id="@+id/btnHudToggle"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
-                android:layout_marginEnd="8dp"
+                android:layout_marginEnd="6dp"
                 android:background="@drawable/bg_pill_dark"
                 android:gravity="center"
                 android:paddingHorizontal="12dp"
@@ -114,7 +129,7 @@
                 android:id="@+id/btnHdrMode"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
-                android:layout_marginEnd="8dp"
+                android:layout_marginEnd="6dp"
                 android:background="@drawable/bg_pill_gold"
                 android:gravity="center"
                 android:paddingHorizontal="12dp"

@@ -10,7 +10,7 @@
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="0dp"
-        android:layout_height="44dp"
+        android:layout_height="46dp"
         android:background="@color/surface_dark"
         android:gravity="center_vertical"
         android:orientation="horizontal"
@@ -63,12 +63,25 @@
             android:id="@+id/btnUpdateYtdlp"
             android:layout_width="wrap_content"
             android:layout_height="30dp"
+            android:layout_marginEnd="6dp"
             android:background="@drawable/bg_pill_dark"
             android:gravity="center"
             android:paddingHorizontal="10dp"
             android:text="@string/btn_update_ytdlp"
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/btnShowLogs"
+            android:layout_width="wrap_content"
+            android:layout_height="30dp"
+            android:background="@drawable/bg_pill_red"
+            android:gravity="center"
+            android:paddingHorizontal="10dp"
+            android:text="@string/btn_logs"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
     <WebView

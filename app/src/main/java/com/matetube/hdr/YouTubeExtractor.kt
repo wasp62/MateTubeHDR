@@ -24,7 +24,8 @@ data class StreamFormat(
     val isHdr: Boolean,
     val tbr: Double,
     val ext: String,
-    val userAgent: String?
+    val userAgent: String?,
+    val sourceClient: String = ""
 ) {
     val isVideoOnly: Boolean
         get() = vcodec != "none" && vcodec.isNotBlank() && (acodec == "none" || acodec.isBlank())
@@ -55,7 +56,8 @@ data class ExtractedVideo(
     val videoId: String,
     val title: String,
     val videoStreams: List<StreamFormat>,
-    val bestAudio: StreamFormat?
+    val bestAudio: StreamFormat?,
+    val sourceLabel: String = ""
 )
 
 object YouTubeExtractor {
@@ -75,7 +77,9 @@ object YouTubeExtractor {
 
     private data class CookieExport(
         val file: File?,
-        val isLoggedIn: Boolean
+        val isLoggedIn: Boolean,
+        val cookieCount: Int,
+        val matchedAuthKeys: List<String>
     )
 
     private val innerTubeProfiles = listOf(
@@ -119,13 +123,13 @@ object YouTubeExtractor {
 
     private val videoIdRegexList = listOf(
         Regex("[?&]v=([a-zA-Z0-9_-]{11})"),
-        Regex("youtu\\.be/([a-zA-Z0-9_-]{11})"),
+        Regex("youtu\.be/([a-zA-Z0-9_-]{11})"),
         Regex("/shorts/([a-zA-Z0-9_-]{11})"),
         Regex("/embed/([a-zA-Z0-9_-]{11})"),
         Regex("/live/([a-zA-Z0-9_-]{11})")
     )
 
-    private val codecRegex = Regex("codecs=\"([^\"]+)\"")
+    private val codecRegex = Regex("codecs="([^"]+)"")
 
     @Volatile
     private var cachedVisitorData: String? = null
@@ -140,67 +144,113 @@ object YouTubeExtractor {
     }
 
     suspend fun extract(context: Context, videoId: String): ExtractedVideo = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
+        AppLogger.i("EXTRACT", "=== Basladi videoId=$videoId ===")
+
         val errorLog = mutableListOf<String>()
         var bestFallback: ExtractedVideo? = null
 
-        // FAZ 1: Doğrudan yerel InnerTube API (hızlı, web sayfası bot kontrolüne takılmaz)
+        val cookieExport = exportWebViewCookies(context)
+        AppLogger.i(
+            "EXTRACT",
+            "WebView cerez: count=${cookieExport.cookieCount}, loggedIn=${cookieExport.isLoggedIn}, authKeys=${cookieExport.matchedAuthKeys}"
+        )
+
         val visitorData = fetchVisitorDataIfNeeded()
+        AppLogger.i("EXTRACT", "visitorData=${if (visitorData.isNullOrBlank()) "yok" else "alindi(len=${visitorData.length})"}")
+
         for (profile in innerTubeProfiles) {
+            val t0 = System.currentTimeMillis()
             try {
                 val parsed = fetchViaInnerTube(videoId, profile, visitorData)
+                val dt = System.currentTimeMillis() - t0
+                val hdrCount = parsed.videoStreams.count { it.isHdr }
+                AppLogger.i(
+                    "EXTRACT",
+                    "${profile.label} BASARILI (${dt}ms): video=${parsed.videoStreams.size}, hdr=$hdrCount, audio=${parsed.bestAudio != null}"
+                )
                 if (parsed.videoStreams.isNotEmpty()) {
-                    if (parsed.videoStreams.any { it.isHdr }) {
+                    if (hdrCount > 0) {
+                        logStreamSummary(parsed)
+                        AppLogger.i("EXTRACT", "=== Bitti (${System.currentTimeMillis() - startMs}ms) kaynak=${profile.label} ===")
                         return@withContext parsed
                     }
                     if (bestFallback == null || parsed.videoStreams.size > bestFallback.videoStreams.size) {
                         bestFallback = parsed
                     }
                 } else {
-                    errorLog.add("${profile.label}: boş akış")
+                    errorLog.add("${profile.label}: bos akis")
                 }
             } catch (e: Exception) {
-                val msg = e.message?.take(120) ?: e.javaClass.simpleName
+                val dt = System.currentTimeMillis() - t0
+                val msg = e.message?.take(140) ?: e.javaClass.simpleName
+                AppLogger.w("EXTRACT", "${profile.label} hata (${dt}ms): $msg")
                 errorLog.add("${profile.label}: $msg")
             }
         }
 
         if (bestFallback != null) {
+            AppLogger.i("EXTRACT", "HDR bulunamadi, en iyi SDR donuluyor (${bestFallback.sourceLabel})")
+            logStreamSummary(bestFallback)
             return@withContext bestFallback
         }
 
-        // FAZ 2: Yedek yt-dlp (masaüstü web sayfasını atlayarak)
         try {
             if (!MateTubeApp.isYoutubeDlReady) {
+                AppLogger.i("EXTRACT", "YoutubeDL hazir degil, init bekleniyor...")
                 YoutubeDL.getInstance().init(context.applicationContext)
                 MateTubeApp.isYoutubeDlReady = true
             }
 
             val url = "https://www.youtube.com/watch?v=$videoId"
-            val cookieExport = exportWebViewCookies(context)
-
-            val ytdlpPlans = mutableListOf<Pair<String, Pair<String?, File?>>>()
-            ytdlpPlans.add("ytdlp-vr" to ("youtube:player_client=android_vr;player_skip=webpage,configs" to null))
+            val ytdlpPlans = mutableListOf<Triple<String, String?, File?>>()
             if (cookieExport.isLoggedIn && cookieExport.file != null) {
-                ytdlpPlans.add("ytdlp-cookies" to ("youtube:player_client=tv,web" to cookieExport.file))
+                ytdlpPlans.add(Triple("ytdlp-tv-cookies", "youtube:player_client=tv,web", cookieExport.file))
+                ytdlpPlans.add(Triple("ytdlp-default-cookies", null, cookieExport.file))
             }
+            ytdlpPlans.add(Triple("ytdlp-vr-noweb", "youtube:player_client=android_vr;player_skip=webpage,configs", null))
 
-            for ((label, cfg) in ytdlpPlans) {
+            for ((label, clientArgs, cookieFile) in ytdlpPlans) {
+                val t0 = System.currentTimeMillis()
                 try {
-                    val jsonText = runDumpJson(url, cfg.first, cfg.second)
-                    val parsed = parseYtdlpJson(videoId, jsonText)
+                    val jsonText = runDumpJson(url, clientArgs, cookieFile)
+                    val parsed = parseYtdlpJson(videoId, jsonText, label)
+                    val dt = System.currentTimeMillis() - t0
+                    AppLogger.i(
+                        "EXTRACT",
+                        "$label BASARILI (${dt}ms): video=${parsed.videoStreams.size}, hdr=${parsed.videoStreams.count { it.isHdr }}, audio=${parsed.bestAudio != null}"
+                    )
                     if (parsed.videoStreams.isNotEmpty()) {
+                        logStreamSummary(parsed)
                         return@withContext parsed
                     }
                 } catch (e: Exception) {
-                    val msg = e.message?.lines()?.lastOrNull { it.isNotBlank() }?.take(140) ?: "hata"
+                    val dt = System.currentTimeMillis() - t0
+                    val msg = e.message?.lines()?.lastOrNull { it.isNotBlank() }?.take(180) ?: "hata"
+                    AppLogger.w("EXTRACT", "$label hata (${dt}ms): $msg")
                     errorLog.add("$label: $msg")
                 }
             }
         } catch (e: Exception) {
+            AppLogger.e("EXTRACT", "yt-dlp faz hatasi", e)
             errorLog.add("ytdlp-init: ${e.message?.take(120)}")
         }
 
-        throw IllegalStateException(errorLog.joinToString("\n• ", prefix = "• "))
+        val finalError = errorLog.joinToString("
+• ", prefix = "• ")
+        AppLogger.e("EXTRACT", "TUM MOTORLAR BASARISIZ:
+$finalError")
+        throw IllegalStateException(finalError)
+    }
+
+    private fun logStreamSummary(video: ExtractedVideo) {
+        val topStreams = video.videoStreams.take(6).joinToString(" | ") {
+            "${it.formatId}:${it.displayLabel()}:${it.dynamicRange}:${it.tbr.toInt()}k"
+        }
+        AppLogger.i("EXTRACT", "Top akislar: $topStreams")
+        video.bestAudio?.let { aud ->
+            AppLogger.i("EXTRACT", "En iyi ses: itag=${aud.formatId}, acodec=${aud.acodec}, ${aud.tbr.toInt()}k, ${AppLogger.sanitizeUrl(aud.url)}")
+        }
     }
 
     private fun fetchVisitorDataIfNeeded(): String? {
@@ -223,7 +273,8 @@ object YouTubeExtractor {
             } else {
                 null
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            AppLogger.w("EXTRACT", "visitorData alinamadi: ${e.message}")
             null
         }
     }
@@ -279,7 +330,7 @@ object YouTubeExtractor {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                throw IllegalStateException("HTTP $code")
+                throw IllegalStateException("HTTP $code (${text.take(80)})")
             }
             return JSONObject(text)
         } finally {
@@ -310,30 +361,53 @@ object YouTubeExtractor {
         val status = playability?.optString("status", "") ?: ""
         if (status != "OK") {
             val reason = playability?.optString("reason", "").orEmpty()
-            throw IllegalStateException("$status ${reason.take(80)}".trim())
+            throw IllegalStateException("$status ${reason.take(100)}".trim())
         }
 
         val title = root.optJSONObject("videoDetails")?.optString("title", "YouTube Video") ?: "YouTube Video"
         val streamingData = root.optJSONObject("streamingData")
             ?: throw IllegalStateException("streamingData yok")
 
-        val allFormats = mutableListOf<StreamFormat>()
-        collectInnerTubeFormats(streamingData.optJSONArray("adaptiveFormats"), profile.userAgent, allFormats)
-        collectInnerTubeFormats(streamingData.optJSONArray("formats"), profile.userAgent, allFormats)
+        val adaptiveArr = streamingData.optJSONArray("adaptiveFormats")
+        val muxedArr = streamingData.optJSONArray("formats")
+        var directCount = 0
+        var cipherCount = 0
 
-        return finalizeExtractedVideo(videoId, title, allFormats)
+        val allFormats = mutableListOf<StreamFormat>()
+        val c1 = collectInnerTubeFormats(adaptiveArr, profile, allFormats)
+        directCount += c1.first
+        cipherCount += c1.second
+        val c2 = collectInnerTubeFormats(muxedArr, profile, allFormats)
+        directCount += c2.first
+        cipherCount += c2.second
+
+        AppLogger.i(
+            "EXTRACT",
+            "${profile.label} raw: adaptive=${adaptiveArr?.length() ?: 0}, muxed=${muxedArr?.length() ?: 0}, directUrl=$directCount, cipher=$cipherCount"
+        )
+
+        return finalizeExtractedVideo(videoId, title, allFormats, profile.label)
     }
 
     private fun collectInnerTubeFormats(
         array: JSONArray?,
-        userAgent: String,
+        profile: InnerTubeClientProfile,
         target: MutableList<StreamFormat>
-    ) {
-        if (array == null) return
+    ): Pair<Int, Int> {
+        if (array == null) return 0 to 0
+        var directCount = 0
+        var cipherCount = 0
+
         for (i in 0 until array.length()) {
             val f = array.optJSONObject(i) ?: continue
             val directUrl = f.optString("url", "")
-            if (directUrl.isBlank() || !directUrl.startsWith("http")) continue
+            if (directUrl.isBlank() || !directUrl.startsWith("http")) {
+                if (f.has("signatureCipher") || f.has("cipher")) {
+                    cipherCount++
+                }
+                continue
+            }
+            directCount++
 
             val mimeType = f.optString("mimeType", "")
             val codecs = codecRegex.find(mimeType)?.groupValues?.getOrNull(1).orEmpty()
@@ -383,10 +457,12 @@ object YouTubeExtractor {
                     isHdr = isHdr,
                     tbr = bitrateKbps,
                     ext = if (mimeType.contains("webm")) "webm" else "mp4",
-                    userAgent = userAgent
+                    userAgent = profile.userAgent,
+                    sourceClient = profile.label
                 )
             )
         }
+        return directCount to cipherCount
     }
 
     private fun exportWebViewCookies(context: Context): CookieExport {
@@ -405,7 +481,9 @@ object YouTubeExtractor {
                     if (idx > 0) {
                         val key = pair.substring(0, idx).trim()
                         val value = pair.substring(idx + 1).trim()
-                        if (key.isNotEmpty() && !key.contains('\t') && !key.contains('\n') && !value.contains('\n')) {
+                        if (key.isNotEmpty() && !key.contains('	') && !key.contains('
+') && !value.contains('
+')) {
                             cookieMap[key] = value
                         }
                     }
@@ -413,26 +491,30 @@ object YouTubeExtractor {
             }
 
             if (cookieMap.isEmpty()) {
-                return CookieExport(null, false)
+                return CookieExport(null, false, 0, emptyList())
             }
 
             val authKeys = setOf("SID", "HSID", "SSID", "SAPISID", "__Secure-3PSID", "LOGIN_INFO")
-            val isLoggedIn = cookieMap.keys.any { it in authKeys }
+            val matchedAuth = cookieMap.keys.filter { it in authKeys }
+            val isLoggedIn = matchedAuth.isNotEmpty()
 
-            val sb = StringBuilder("# Netscape HTTP Cookie File\n")
+            val sb = StringBuilder("# Netscape HTTP Cookie File
+")
             for ((k, v) in cookieMap) {
-                sb.append(".youtube.com\tTRUE\t/\tTRUE\t2147483647\t")
+                sb.append(".youtube.com	TRUE	/	TRUE	2147483647	")
                     .append(k)
-                    .append('\t')
+                    .append('	')
                     .append(v)
-                    .append('\n')
+                    .append('
+')
             }
 
             val cookieFile = File(context.cacheDir, "yt_webview_cookies.txt")
             cookieFile.writeText(sb.toString())
-            CookieExport(cookieFile, isLoggedIn)
-        } catch (_: Exception) {
-            CookieExport(null, false)
+            CookieExport(cookieFile, isLoggedIn, cookieMap.size, matchedAuth)
+        } catch (e: Exception) {
+            AppLogger.w("EXTRACT", "Cerez okuma hatasi: ${e.message}")
+            CookieExport(null, false, 0, emptyList())
         }
     }
 
@@ -451,16 +533,16 @@ object YouTubeExtractor {
         val response = YoutubeDL.getInstance().execute(request)
         val out = response.out?.trim().orEmpty()
         if (out.isBlank()) {
-            throw IllegalStateException("yt-dlp boş yanıt: ${response.err}")
+            throw IllegalStateException("yt-dlp bos yanit: ${response.err}")
         }
         return out
     }
 
-    private fun parseYtdlpJson(videoId: String, jsonText: String): ExtractedVideo {
+    private fun parseYtdlpJson(videoId: String, jsonText: String, sourceLabel: String): ExtractedVideo {
         val root = JSONObject(jsonText)
         val title = root.optString("title", "YouTube Video")
         val formatsJson = root.optJSONArray("formats")
-            ?: throw IllegalStateException("Video akış listesi bulunamadı.")
+            ?: throw IllegalStateException("Video akis listesi bulunamadi.")
 
         val allFormats = mutableListOf<StreamFormat>()
         for (i in 0 until formatsJson.length()) {
@@ -495,18 +577,20 @@ object YouTubeExtractor {
                     isHdr = isHdr,
                     tbr = tbr,
                     ext = ext,
-                    userAgent = ua
+                    userAgent = ua,
+                    sourceClient = sourceLabel
                 )
             )
         }
 
-        return finalizeExtractedVideo(videoId, title, allFormats)
+        return finalizeExtractedVideo(videoId, title, allFormats, sourceLabel)
     }
 
     private fun finalizeExtractedVideo(
         videoId: String,
         title: String,
-        allFormats: List<StreamFormat>
+        allFormats: List<StreamFormat>,
+        sourceLabel: String
     ): ExtractedVideo {
         val bestAudio = allFormats
             .filter { it.isAudioOnly && it.url.startsWith("http") }
@@ -551,7 +635,8 @@ object YouTubeExtractor {
             videoId = videoId,
             title = title,
             videoStreams = finalVideos,
-            bestAudio = bestAudio
+            bestAudio = bestAudio,
+            sourceLabel = sourceLabel
         )
     }
 

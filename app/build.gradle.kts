@@ -11,8 +11,8 @@ android {
         applicationId = "com.matetube.hdr"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0-mvp"
+        versionCode = 2
+        versionName = "1.1.0-diag"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -69,9 +69,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    // Embedded libmpv (Vulkan gpu-next + libplacebo + dav1d 10-bit software decoding)
+    // Embedded libmpv (Vulkan / OpenGL ES + libplacebo + dav1d 10-bit software decoding)
     implementation("dev.jdtech.mpv:libmpv:0.5.1")
 
-    // Embedded yt-dlp extractor for direct 10-bit HDR (VP9.2 / AV1) + audio stream URLs
+    // Embedded yt-dlp extractor (fallback + cookie-based extraction)
     implementation("io.github.junkfood02.youtubedl-android:library:0.17.2")
 }

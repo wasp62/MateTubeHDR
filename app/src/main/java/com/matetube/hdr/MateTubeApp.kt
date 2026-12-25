@@ -1,7 +1,6 @@
 package com.matetube.hdr
 
 import android.app.Application
-import android.util.Log
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,19 +13,25 @@ class MateTubeApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AppLogger.init(this)
+
         appScope.launch {
             try {
                 YoutubeDL.getInstance().init(applicationContext)
                 isYoutubeDlReady = true
-                Log.i(TAG, "YoutubeDL engine initialized successfully")
+                val ver = try {
+                    YoutubeDL.getInstance().version(applicationContext) ?: "bilinmiyor"
+                } catch (_: Exception) {
+                    "bilinmiyor"
+                }
+                AppLogger.i("YTDLP", "YoutubeDL hazir (surum=$ver)")
             } catch (e: Exception) {
-                Log.e(TAG, "YoutubeDL init failed", e)
+                AppLogger.e("YTDLP", "YoutubeDL init basarisiz", e)
             }
         }
     }
 
     companion object {
-        private const val TAG = "MateTubeApp"
         @Volatile
         var isYoutubeDlReady: Boolean = false
     }

@@ -50,9 +50,13 @@ class MainActivity : AppCompatActivity() {
         setupWebView()
         setupBackNavigation()
 
-        if (!handleIncomingShareIntent(intent)) {
-            binding.webView.loadUrl("https://m.youtube.com")
-        }
+        binding.webView.loadUrl("https://m.youtube.com")
+        handleIncomingShareIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        pauseWebViewVideo()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -65,6 +69,7 @@ class MainActivity : AppCompatActivity() {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             val videoId = YouTubeExtractor.extractVideoId(sharedText)
             if (videoId != null) {
+                AppLogger.i("MAIN", "Paylasim ile video alindi: $videoId")
                 launchHdrPlayer(videoId)
                 return true
             }
@@ -94,6 +99,7 @@ class MainActivity : AppCompatActivity() {
                 .setSingleChoiceItems(items, current) { dialog, which ->
                     prefs.edit().putInt("target_quality", which).apply()
                     updateTopBarUi()
+                    AppLogger.i("MAIN", "Hedef kalite degisti: ${TargetQuality.fromId(which).label}")
                     dialog.dismiss()
                 }
                 .show()
@@ -103,6 +109,7 @@ class MainActivity : AppCompatActivity() {
             autoIntercept = !autoIntercept
             prefs.edit().putBoolean("auto_intercept", autoIntercept).apply()
             updateTopBarUi()
+            AppLogger.i("MAIN", "Oto HDR yakalama: $autoIntercept")
             val msg = if (autoIntercept) {
                 "Videoya dokununca doğrudan 10-bit HDR oynatıcı açılır."
             } else {
@@ -115,10 +122,15 @@ class MainActivity : AppCompatActivity() {
             updateYoutubeDlEngine()
         }
 
+        binding.btnShowLogs.setOnClickListener {
+            LogViewerDialog.show(this)
+        }
+
         binding.fabPlayHdr.setOnClickListener {
             val id = currentVideoId ?: YouTubeExtractor.extractVideoId(binding.webView.url)
             if (id != null) {
                 pauseWebViewVideo()
+                AppLogger.i("MAIN", "Manuel HDR Oynat basildi: $id")
                 launchHdrPlayer(id)
             } else {
                 Toast.makeText(this, "Önce bir YouTube videosu seç.", Toast.LENGTH_SHORT).show()
@@ -129,6 +141,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateYoutubeDlEngine() {
         binding.btnUpdateYtdlp.isEnabled = false
         binding.btnUpdateYtdlp.text = "Güncelleniyor..."
+        AppLogger.i("YTDLP", "Manuel guncelleme baslatildi")
         lifecycleScope.launch {
             val resultText = withContext(Dispatchers.IO) {
                 try {
@@ -137,12 +150,14 @@ class MainActivity : AppCompatActivity() {
                         MateTubeApp.isYoutubeDlReady = true
                     }
                     val status = YoutubeDL.getInstance().updateYoutubeDL(applicationContext)
+                    AppLogger.i("YTDLP", "Guncelleme sonucu: $status")
                     when (status) {
                         YoutubeDL.UpdateStatus.DONE -> "yt-dlp güncellendi!"
                         YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp zaten en güncel sürümde."
                         else -> "Güncelleme durumu: $status"
                     }
                 } catch (e: Exception) {
+                    AppLogger.e("YTDLP", "Guncelleme hatasi", e)
                     "Güncelleme hatası: ${e.localizedMessage}"
                 }
             }
@@ -164,7 +179,6 @@ class MainActivity : AppCompatActivity() {
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
 
-        // Clean User-Agent (removes "; wv" so Google Sign-In works cleanly)
         val cleanUa = settings.userAgentString
             .replace("; wv", "")
             .replace("Version/4.0 ", "")
@@ -184,7 +198,7 @@ class MainActivity : AppCompatActivity() {
                 val url = request?.url?.toString() ?: return false
                 val videoId = YouTubeExtractor.extractVideoId(url)
                 if (videoId != null) {
-                    onVideoUrlDetected(videoId, fromUserClick = true)
+                    onVideoUrlDetected(videoId, fromUserClick = true, source = "shouldOverride")
                     if (autoIntercept) return true
                 }
                 return false
@@ -192,10 +206,11 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                CookieManager.getInstance().flush()
                 injectUrlObserverJs()
                 val videoId = YouTubeExtractor.extractVideoId(url)
                 if (videoId != null) {
-                    onVideoUrlDetected(videoId, fromUserClick = false)
+                    onVideoUrlDetected(videoId, fromUserClick = false, source = "onPageFinished")
                 } else {
                     currentVideoId = null
                     binding.fabPlayHdr.visibility = View.GONE
@@ -244,13 +259,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pauseWebViewVideo() {
-        binding.webView.evaluateJavascript(
-            "document.querySelectorAll('video').forEach(v => { try { v.pause(); } catch(e){} });",
-            null
-        )
+        try {
+            binding.webView.evaluateJavascript(
+                "document.querySelectorAll('video').forEach(v => { try { v.pause(); } catch(e){} });",
+                null
+            )
+        } catch (_: Exception) {
+        }
     }
 
-    private fun onVideoUrlDetected(videoId: String, fromUserClick: Boolean) {
+    private fun onVideoUrlDetected(videoId: String, fromUserClick: Boolean, source: String) {
         runOnUiThread {
             currentVideoId = videoId
             binding.fabPlayHdr.visibility = View.VISIBLE
@@ -263,6 +281,7 @@ class MainActivity : AppCompatActivity() {
                 lastAutoLaunchedId = videoId
                 lastAutoLaunchTime = now
                 pauseWebViewVideo()
+                AppLogger.i("MAIN", "Video yakalandi ($source): $videoId")
                 launchHdrPlayer(videoId)
             }
         }
@@ -271,6 +290,7 @@ class MainActivity : AppCompatActivity() {
     private fun launchHdrPlayer(videoId: String) {
         val intent = Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_VIDEO_ID, videoId)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         startActivity(intent)
     }
@@ -293,7 +313,7 @@ class MainActivity : AppCompatActivity() {
             val videoId = YouTubeExtractor.extractVideoId(url)
             runOnUiThread {
                 if (videoId != null) {
-                    onVideoUrlDetected(videoId, fromUserClick = fromNavigation)
+                    onVideoUrlDetected(videoId, fromUserClick = fromNavigation, source = "jsPushState")
                 } else {
                     currentVideoId = null
                     binding.fabPlayHdr.visibility = View.GONE
@@ -305,7 +325,7 @@ class MainActivity : AppCompatActivity() {
         fun onLinkClicked(href: String) {
             val videoId = YouTubeExtractor.extractVideoId(href)
             if (videoId != null) {
-                onVideoUrlDetected(videoId, fromUserClick = true)
+                onVideoUrlDetected(videoId, fromUserClick = true, source = "jsClick")
             }
         }
     }
