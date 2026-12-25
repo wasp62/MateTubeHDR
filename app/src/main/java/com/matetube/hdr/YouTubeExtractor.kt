@@ -123,13 +123,13 @@ object YouTubeExtractor {
 
     private val videoIdRegexList = listOf(
         Regex("[?&]v=([a-zA-Z0-9_-]{11})"),
-        Regex("youtu\.be/([a-zA-Z0-9_-]{11})"),
+        Regex("youtu\\.be/([a-zA-Z0-9_-]{11})"),
         Regex("/shorts/([a-zA-Z0-9_-]{11})"),
         Regex("/embed/([a-zA-Z0-9_-]{11})"),
         Regex("/live/([a-zA-Z0-9_-]{11})")
     )
 
-    private val codecRegex = Regex("codecs="([^"]+)"")
+    private val codecRegex = Regex("codecs=\"([^\"]+)\"")
 
     @Volatile
     private var cachedVisitorData: String? = null
@@ -236,10 +236,8 @@ object YouTubeExtractor {
             errorLog.add("ytdlp-init: ${e.message?.take(120)}")
         }
 
-        val finalError = errorLog.joinToString("
-• ", prefix = "• ")
-        AppLogger.e("EXTRACT", "TUM MOTORLAR BASARISIZ:
-$finalError")
+        val finalError = errorLog.joinToString("\n• ", prefix = "• ")
+        AppLogger.e("EXTRACT", "TUM MOTORLAR BASARISIZ:\n$finalError")
         throw IllegalStateException(finalError)
     }
 
@@ -481,9 +479,7 @@ $finalError")
                     if (idx > 0) {
                         val key = pair.substring(0, idx).trim()
                         val value = pair.substring(idx + 1).trim()
-                        if (key.isNotEmpty() && !key.contains('	') && !key.contains('
-') && !value.contains('
-')) {
+                        if (key.isNotEmpty() && !key.contains('\t') && !key.contains('\n') && !value.contains('\n')) {
                             cookieMap[key] = value
                         }
                     }
@@ -498,15 +494,13 @@ $finalError")
             val matchedAuth = cookieMap.keys.filter { it in authKeys }
             val isLoggedIn = matchedAuth.isNotEmpty()
 
-            val sb = StringBuilder("# Netscape HTTP Cookie File
-")
+            val sb = StringBuilder("# Netscape HTTP Cookie File\n")
             for ((k, v) in cookieMap) {
-                sb.append(".youtube.com	TRUE	/	TRUE	2147483647	")
+                sb.append(".youtube.com\tTRUE\t/\tTRUE\t2147483647\t")
                     .append(k)
-                    .append('	')
+                    .append('\t')
                     .append(v)
-                    .append('
-')
+                    .append('\n')
             }
 
             val cookieFile = File(context.cacheDir, "yt_webview_cookies.txt")

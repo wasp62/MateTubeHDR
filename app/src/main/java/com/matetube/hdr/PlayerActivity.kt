@@ -221,7 +221,7 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         try {
             MPVLib.create(applicationContext)
 
-            // Native libmpv detayli teshiş logu (VO/Vulkan/HTTP/FFmpeg hatalarini yakalar)
+            // Native libmpv detayli teshis logu (VO/Vulkan/HTTP/FFmpeg hatalarini yakalar)
             MPVLib.setOptionString("log-file", mpvLogFile.absolutePath)
             MPVLib.setOptionString("msg-level", "all=v")
 
@@ -366,10 +366,7 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 AlertDialog.Builder(this@PlayerActivity)
                     .setTitle("Akış Çekilemedi")
                     .setMessage(
-                        "YouTube akışı alınırken hata oluştu.
-
-Detay:
-${e.localizedMessage}"
+                        "YouTube akışı alınırken hata oluştu.\n\nDetay:\n${e.localizedMessage}"
                     )
                     .setNeutralButton("LOG Göster") { _, _ ->
                         LogViewerDialog.show(this@PlayerActivity)
@@ -466,8 +463,7 @@ ${e.localizedMessage}"
     private fun showHdrModeDialog() {
         hideControlsJob?.cancel()
         val modes = HdrRenderMode.entries
-        val labels = modes.map { "${it.label}
-${it.description}" }.toTypedArray()
+        val labels = modes.map { "${it.label}\n${it.description}" }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("HDR Çıkış Motorunu Seç")
             .setSingleChoiceItems(labels, currentHdrMode.id) { dialog, which ->
@@ -563,13 +559,11 @@ ${it.description}" }.toTypedArray()
                     binding.loadingOverlay.visibility = View.VISIBLE
                     binding.tvLoadingStatus.text = buildString {
                         append(vid.displayLabel())
-                        append(" yükleniyor... (${elapsedSec}s)
-")
+                        append(" yükleniyor... (${elapsedSec}s)\n")
                         append("$lastHttpStatus | VO: $voDisplay | Tampon: %$cachePct ($demuxCache) | Idle: ")
                         append(if (idleActive) "evet" else "hayır")
                         if (elapsedSec >= 6L) {
-                            append("
-Takılı kaldıysa üstten 'Mod 3 / Mod 4' dene veya kırmızı 'LOG' butonuna bas.")
+                            append("\nTakılı kaldıysa üstten 'Mod 3 / Mod 4' dene veya kırmızı 'LOG' butonuna bas.")
                         }
                     }
                 }

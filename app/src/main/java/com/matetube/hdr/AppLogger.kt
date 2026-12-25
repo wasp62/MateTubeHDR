@@ -36,8 +36,7 @@ object AppLogger {
             try {
                 val sw = StringWriter()
                 throwable.printStackTrace(PrintWriter(sw))
-                val crashText = "[${fullTimeFormat.format(Date())}] CRASH on thread=${thread.name}
-$sw"
+                val crashText = "[${fullTimeFormat.format(Date())}] CRASH on thread=${thread.name}\n$sw"
                 getCrashLogFile(ctx).writeText(crashText)
                 e("CRASH", "Uncaught exception on ${thread.name}: ${throwable.message}")
             } catch (_: Exception) {
@@ -75,7 +74,7 @@ $sw"
 
     private fun append(level: String, tag: String, msg: String) {
         val ts = synchronized(lock) { timeFormat.format(Date()) }
-        val cleanMsg = msg.replace("", "").trimEnd()
+        val cleanMsg = msg.replace("\r", "").trimEnd()
         val line = "$ts [$level/$tag] $cleanMsg"
 
         when (level) {
@@ -91,8 +90,7 @@ $sw"
             memoryLines.addLast(line)
             try {
                 appContext?.let { ctx ->
-                    getTraceLogFile(ctx).appendText(line + "
-")
+                    getTraceLogFile(ctx).appendText(line + "\n")
                 }
             } catch (_: Exception) {
             }
@@ -130,41 +128,28 @@ $sw"
     fun buildFullReport(context: Context): String {
         val ctx = context.applicationContext
         val sb = StringBuilder()
-        sb.append("=== MATETUBE HDR DIAGNOSTIC LOG ===
-")
-        sb.append("Tarih: ").append(fullTimeFormat.format(Date())).append("
-")
-        sb.append("Ag Durumu: ").append(getNetworkSummary(ctx)).append("
-
-")
+        sb.append("=== MATETUBE HDR DIAGNOSTIC LOG ===\n")
+        sb.append("Tarih: ").append(fullTimeFormat.format(Date())).append("\n")
+        sb.append("Ag Durumu: ").append(getNetworkSummary(ctx)).append("\n\n")
 
         if (deviceHeaderCache.isBlank()) {
             deviceHeaderCache = buildDeviceAndHardwareReport(ctx)
         }
-        sb.append(deviceHeaderCache).append("
-")
+        sb.append(deviceHeaderCache).append("\n")
 
         val crashFile = getCrashLogFile(ctx)
         if (crashFile.exists() && crashFile.length() > 0L) {
-            sb.append("--- SON CRASH KAYDI ---
-")
-            sb.append(crashFile.readText().take(4000)).append("
-
-")
+            sb.append("--- SON CRASH KAYDI ---\n")
+            sb.append(crashFile.readText().take(4000)).append("\n\n")
         }
 
-        sb.append("--- UYGULAMA AKIS LOGU ---
-")
+        sb.append("--- UYGULAMA AKIS LOGU ---\n")
         val traceSnapshot = synchronized(lock) {
-            memoryLines.takeLast(220).joinToString("
-")
+            memoryLines.takeLast(220).joinToString("\n")
         }
-        sb.append(traceSnapshot.ifBlank { "(henuz kayit yok)" }).append("
+        sb.append(traceSnapshot.ifBlank { "(henuz kayit yok)" }).append("\n\n")
 
-")
-
-        sb.append("--- LIBMPV NATIVE LOG (SON SATIRLAR) ---
-")
+        sb.append("--- LIBMPV NATIVE LOG (SON SATIRLAR) ---\n")
         val mpvFile = getMpvLogFile(ctx)
         if (mpvFile.exists() && mpvFile.length() > 0L) {
             try {
@@ -177,19 +162,15 @@ $sw"
                     }
                     .takeLast(180)
                     .map { redactUrlsInLine(it) }
-                sb.append("Toplam ham mpv satiri: ${rawLines.size}
-")
-                sb.append(importantLines.joinToString("
-"))
+                sb.append("Toplam ham mpv satiri: ${rawLines.size}\n")
+                sb.append(importantLines.joinToString("\n"))
             } catch (e: Exception) {
                 sb.append("mpv log okunamadi: ${e.message}")
             }
         } else {
             sb.append("(mpv henuz baslatilmadi veya log bos)")
         }
-        sb.append("
-
-=== LOG SONU ===")
+        sb.append("\n\n=== LOG SONU ===")
 
         val report = sb.toString()
         try {
@@ -231,14 +212,10 @@ $sw"
 
     private fun buildDeviceAndHardwareReport(context: Context): String {
         val sb = StringBuilder()
-        sb.append("--- CIHAZ & EKRAN HDR BILGISI ---
-")
-        sb.append("Model: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})
-")
-        sb.append("Build: ${Build.DISPLAY} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})
-")
-        sb.append("ABI: ${Build.SUPPORTED_ABIS.joinToString(",")}
-")
+        sb.append("--- CIHAZ & EKRAN HDR BILGISI ---\n")
+        sb.append("Model: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})\n")
+        sb.append("Build: ${Build.DISPLAY} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\n")
+        sb.append("ABI: ${Build.SUPPORTED_ABIS.joinToString(",")}\n")
 
         try {
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -255,11 +232,9 @@ $sw"
 
             if (display != null) {
                 val mode = display.mode
-                sb.append("Ekran: ${mode.physicalWidth}x${mode.physicalHeight} @${String.format(Locale.US, "%.1f", mode.refreshRate)}Hz
-")
+                sb.append("Ekran: ${mode.physicalWidth}x${mode.physicalHeight} @${String.format(Locale.US, "%.1f", mode.refreshRate)}Hz\n")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    sb.append("isHdr=${display.isHdr}, isWideColorGamut=${display.isWideColorGamut}
-")
+                    sb.append("isHdr=${display.isHdr}, isWideColorGamut=${display.isWideColorGamut}\n")
                 }
                 val hdrCaps = display.hdrCapabilities
                 if (hdrCaps != null) {
@@ -273,22 +248,17 @@ $sw"
                             else -> "Type($type)"
                         }
                     }
-                    sb.append("Supported HDR Types: ${hdrNames.ifEmpty { listOf("NONE") }}
-")
-                    sb.append("Luminance(nits): max=${hdrCaps.desiredMaxLuminance}, avg=${hdrCaps.desiredMaxAverageLuminance}, min=${hdrCaps.desiredMinLuminance}
-")
+                    sb.append("Supported HDR Types: ${hdrNames.ifEmpty { listOf("NONE") }}\n")
+                    sb.append("Luminance(nits): max=${hdrCaps.desiredMaxLuminance}, avg=${hdrCaps.desiredMaxAverageLuminance}, min=${hdrCaps.desiredMinLuminance}\n")
                 } else {
-                    sb.append("Supported HDR Types: null
-")
+                    sb.append("Supported HDR Types: null\n")
                 }
             }
         } catch (e: Exception) {
-            sb.append("Display sorgu hatasi: ${e.message}
-")
+            sb.append("Display sorgu hatasi: ${e.message}\n")
         }
 
-        sb.append("--- VIDEO KODEK COZUCULER (VP9 / AV1 / HEVC) ---
-")
+        sb.append("--- VIDEO KODEK COZUCULER (VP9 / AV1 / HEVC) ---\n")
         try {
             val targetMimes = setOf("video/x-vnd.on2.vp9", "video/av01", "video/hevc")
             val list = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
@@ -307,17 +277,14 @@ $sw"
                             !info.name.startsWith("OMX.google.") && !info.name.startsWith("c2.android.")
                         }
                         val profiles = caps.profileLevels.map { it.profile }.distinct().take(6)
-                        sb.append("  ${info.name} [$mime] hw=$isHw max=${maxW}x${maxH} profiles=$profiles
-")
+                        sb.append("  ${info.name} [$mime] hw=$isHw max=${maxW}x${maxH} profiles=$profiles\n")
                         count++
                     }
                 }
             }
-            if (count == 0) sb.append("  (eslesen cozucu bulunamadi)
-")
+            if (count == 0) sb.append("  (eslesen cozucu bulunamadi)\n")
         } catch (e: Exception) {
-            sb.append("  Codec tarama hatasi: ${e.message}
-")
+            sb.append("  Codec tarama hatasi: ${e.message}\n")
         }
 
         return sb.toString()

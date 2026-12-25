@@ -40,8 +40,7 @@ object LogViewerDialog {
                 cm.setPrimaryClip(ClipData.newPlainText("MateTube HDR Log", safeText))
                 Toast.makeText(
                     context,
-                    "Log kopyalandı! Sohbete yapıştırabilirsin.
-Dosya: $savedPath",
+                    "Log kopyalandı! Sohbete yapıştırabilirsin.\nDosya: $savedPath",
                     Toast.LENGTH_LONG
                 ).show()
             }
