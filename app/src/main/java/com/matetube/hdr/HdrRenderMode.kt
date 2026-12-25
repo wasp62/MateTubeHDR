@@ -8,26 +8,26 @@ enum class HdrRenderMode(
     val gpuApi: String,
     val gpuContext: String
 ) {
-    VULKAN_HDR10(
+    HDR10_NEXT(
         id = 0,
-        label = "Mod 1: Vulkan HDR10",
-        description = "Doğrudan 10-bit BT.2020 PQ/HLG Vulkan çıkışı (Tandem OLED HDR parlaklığı)",
+        label = "Mod 1: HDR10 Next",
+        description = "libplacebo gpu-next + HDR10 renk uzayı sinyali (Tandem OLED HDR penceresi)",
         vo = "gpu-next",
-        gpuApi = "vulkan",
-        gpuContext = "auto"
+        gpuApi = "opengl",
+        gpuContext = "android"
     ),
-    VULKAN_P3_TONEMAP(
+    P3_DYNAMIC_500(
         id = 1,
-        label = "Mod 2: Vulkan P3 Dinamik",
-        description = "HarmonyOS HDR parlaklığını soluklaştırırsa Display-P3 + bt.2446a ton haritalama",
+        label = "Mod 2: P3 Dinamik HDR",
+        description = "Display-P3 + bt.2446a dinamik zirve hesaplama (500 nit panel kalibrasyonu)",
         vo = "gpu-next",
-        gpuApi = "vulkan",
-        gpuContext = "auto"
+        gpuApi = "opengl",
+        gpuContext = "android"
     ),
-    OPENGL_NEXT_HDR(
+    P3_SPLINE_VIVID(
         id = 2,
-        label = "Mod 3: OpenGL Next HDR",
-        description = "Vulkan açılmazsa OpenGL ES üzerinden gpu-next + libplacebo HDR/P3 motoru",
+        label = "Mod 3: P3 Spline Canlı",
+        description = "Display-P3 + Spline ton eğrisi + yüksek kontrast kurtarma",
         vo = "gpu-next",
         gpuApi = "opengl",
         gpuContext = "android"
@@ -35,14 +35,14 @@ enum class HdrRenderMode(
     OPENGL_CLASSIC(
         id = 3,
         label = "Mod 4: OpenGL Klasik",
-        description = "En uyumlu mod: klasik OpenGL ES (vo=gpu) + 10-bit yazılım çözme",
+        description = "En hafif/uyumlu mod: klasik vo=gpu + bt.2446a ton haritalama",
         vo = "gpu",
         gpuApi = "opengl",
         gpuContext = "android"
     );
 
     companion object {
-        fun fromId(id: Int): HdrRenderMode = entries.firstOrNull { it.id == id } ?: VULKAN_HDR10
+        fun fromId(id: Int): HdrRenderMode = entries.firstOrNull { it.id == id } ?: HDR10_NEXT
     }
 }
 

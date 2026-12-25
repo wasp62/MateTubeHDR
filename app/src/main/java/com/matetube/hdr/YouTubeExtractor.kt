@@ -82,7 +82,20 @@ object YouTubeExtractor {
         val matchedAuthKeys: List<String>
     )
 
+    // InnerTube-iOS is first because it returns all 10-bit HDR10 AV1 + VP9.2 streams in ~300ms on Wi-Fi without login
     private val innerTubeProfiles = listOf(
+        InnerTubeClientProfile(
+            label = "InnerTube-iOS",
+            clientName = "IOS",
+            clientVersion = "20.10.4",
+            clientNameHeaderId = "5",
+            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            deviceMake = "Apple",
+            deviceModel = "iPhone16,2",
+            osName = "iPhone",
+            osVersion = "18.3.2.22D82",
+            androidSdkVersion = null
+        ),
         InnerTubeClientProfile(
             label = "InnerTube-VR-1.61",
             clientName = "ANDROID_VR",
@@ -106,18 +119,6 @@ object YouTubeExtractor {
             osName = "Android",
             osVersion = "10",
             androidSdkVersion = 29
-        ),
-        InnerTubeClientProfile(
-            label = "InnerTube-iOS",
-            clientName = "IOS",
-            clientVersion = "20.10.4",
-            clientNameHeaderId = "5",
-            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            deviceMake = "Apple",
-            deviceModel = "iPhone16,2",
-            osName = "iPhone",
-            osVersion = "18.3.2.22D82",
-            androidSdkVersion = null
         )
     )
 
@@ -150,14 +151,7 @@ object YouTubeExtractor {
         val errorLog = mutableListOf<String>()
         var bestFallback: ExtractedVideo? = null
 
-        val cookieExport = exportWebViewCookies(context)
-        AppLogger.i(
-            "EXTRACT",
-            "WebView cerez: count=${cookieExport.cookieCount}, loggedIn=${cookieExport.isLoggedIn}, authKeys=${cookieExport.matchedAuthKeys}"
-        )
-
         val visitorData = fetchVisitorDataIfNeeded()
-        AppLogger.i("EXTRACT", "visitorData=${if (visitorData.isNullOrBlank()) "yok" else "alindi(len=${visitorData.length})"}")
 
         for (profile in innerTubeProfiles) {
             val t0 = System.currentTimeMillis()
@@ -195,20 +189,21 @@ object YouTubeExtractor {
             return@withContext bestFallback
         }
 
+        // Yedek yt-dlp
         try {
             if (!MateTubeApp.isYoutubeDlReady) {
-                AppLogger.i("EXTRACT", "YoutubeDL hazir degil, init bekleniyor...")
                 YoutubeDL.getInstance().init(context.applicationContext)
                 MateTubeApp.isYoutubeDlReady = true
             }
 
+            val cookieExport = exportWebViewCookies(context)
             val url = "https://www.youtube.com/watch?v=$videoId"
             val ytdlpPlans = mutableListOf<Triple<String, String?, File?>>()
             if (cookieExport.isLoggedIn && cookieExport.file != null) {
                 ytdlpPlans.add(Triple("ytdlp-tv-cookies", "youtube:player_client=tv,web", cookieExport.file))
                 ytdlpPlans.add(Triple("ytdlp-default-cookies", null, cookieExport.file))
             }
-            ytdlpPlans.add(Triple("ytdlp-vr-noweb", "youtube:player_client=android_vr;player_skip=webpage,configs", null))
+            ytdlpPlans.add(Triple("ytdlp-ios-noweb", "youtube:player_client=ios;player_skip=webpage,configs", null))
 
             for ((label, clientArgs, cookieFile) in ytdlpPlans) {
                 val t0 = System.currentTimeMillis()
@@ -216,10 +211,7 @@ object YouTubeExtractor {
                     val jsonText = runDumpJson(url, clientArgs, cookieFile)
                     val parsed = parseYtdlpJson(videoId, jsonText, label)
                     val dt = System.currentTimeMillis() - t0
-                    AppLogger.i(
-                        "EXTRACT",
-                        "$label BASARILI (${dt}ms): video=${parsed.videoStreams.size}, hdr=${parsed.videoStreams.count { it.isHdr }}, audio=${parsed.bestAudio != null}"
-                    )
+                    AppLogger.i("EXTRACT", "$label BASARILI (${dt}ms): video=${parsed.videoStreams.size}")
                     if (parsed.videoStreams.isNotEmpty()) {
                         logStreamSummary(parsed)
                         return@withContext parsed
@@ -247,7 +239,7 @@ object YouTubeExtractor {
         }
         AppLogger.i("EXTRACT", "Top akislar: $topStreams")
         video.bestAudio?.let { aud ->
-            AppLogger.i("EXTRACT", "En iyi ses: itag=${aud.formatId}, acodec=${aud.acodec}, ${aud.tbr.toInt()}k, ${AppLogger.sanitizeUrl(aud.url)}")
+            AppLogger.i("EXTRACT", "En iyi ses: itag=${aud.formatId}, acodec=${aud.acodec}, ${aud.tbr.toInt()}k")
         }
     }
 
@@ -366,23 +358,9 @@ object YouTubeExtractor {
         val streamingData = root.optJSONObject("streamingData")
             ?: throw IllegalStateException("streamingData yok")
 
-        val adaptiveArr = streamingData.optJSONArray("adaptiveFormats")
-        val muxedArr = streamingData.optJSONArray("formats")
-        var directCount = 0
-        var cipherCount = 0
-
         val allFormats = mutableListOf<StreamFormat>()
-        val c1 = collectInnerTubeFormats(adaptiveArr, profile, allFormats)
-        directCount += c1.first
-        cipherCount += c1.second
-        val c2 = collectInnerTubeFormats(muxedArr, profile, allFormats)
-        directCount += c2.first
-        cipherCount += c2.second
-
-        AppLogger.i(
-            "EXTRACT",
-            "${profile.label} raw: adaptive=${adaptiveArr?.length() ?: 0}, muxed=${muxedArr?.length() ?: 0}, directUrl=$directCount, cipher=$cipherCount"
-        )
+        collectInnerTubeFormats(streamingData.optJSONArray("adaptiveFormats"), profile, allFormats)
+        collectInnerTubeFormats(streamingData.optJSONArray("formats"), profile, allFormats)
 
         return finalizeExtractedVideo(videoId, title, allFormats, profile.label)
     }
@@ -391,21 +369,12 @@ object YouTubeExtractor {
         array: JSONArray?,
         profile: InnerTubeClientProfile,
         target: MutableList<StreamFormat>
-    ): Pair<Int, Int> {
-        if (array == null) return 0 to 0
-        var directCount = 0
-        var cipherCount = 0
-
+    ) {
+        if (array == null) return
         for (i in 0 until array.length()) {
             val f = array.optJSONObject(i) ?: continue
             val directUrl = f.optString("url", "")
-            if (directUrl.isBlank() || !directUrl.startsWith("http")) {
-                if (f.has("signatureCipher") || f.has("cipher")) {
-                    cipherCount++
-                }
-                continue
-            }
-            directCount++
+            if (directUrl.isBlank() || !directUrl.startsWith("http")) continue
 
             val mimeType = f.optString("mimeType", "")
             val codecs = codecRegex.find(mimeType)?.groupValues?.getOrNull(1).orEmpty()
@@ -460,7 +429,6 @@ object YouTubeExtractor {
                 )
             )
         }
-        return directCount to cipherCount
     }
 
     private fun exportWebViewCookies(context: Context): CookieExport {

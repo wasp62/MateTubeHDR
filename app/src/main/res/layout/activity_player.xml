@@ -40,7 +40,7 @@
             android:textSize="13sp" />
     </LinearLayout>
 
-    <!-- Live HDR Telemetry HUD (positioned cleanly below top bar so it never overlaps) -->
+    <!-- Live HDR Telemetry HUD -->
     <TextView
         android:id="@+id/tvTelemetryHud"
         android:layout_width="wrap_content"
@@ -133,7 +133,7 @@
                 android:background="@drawable/bg_pill_gold"
                 android:gravity="center"
                 android:paddingHorizontal="12dp"
-                android:text="Mod 1: Vulkan HDR10"
+                android:text="Mod 1: HDR10 Next"
                 android:textColor="@color/oled_black"
                 android:textSize="12sp"
                 android:textStyle="bold" />

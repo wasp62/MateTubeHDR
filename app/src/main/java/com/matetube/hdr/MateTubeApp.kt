@@ -19,12 +19,7 @@ class MateTubeApp : Application() {
             try {
                 YoutubeDL.getInstance().init(applicationContext)
                 isYoutubeDlReady = true
-                val ver = try {
-                    YoutubeDL.getInstance().version(applicationContext) ?: "bilinmiyor"
-                } catch (_: Exception) {
-                    "bilinmiyor"
-                }
-                AppLogger.i("YTDLP", "YoutubeDL hazir (surum=$ver)")
+                AppLogger.i("YTDLP", "YoutubeDL hazir")
             } catch (e: Exception) {
                 AppLogger.e("YTDLP", "YoutubeDL init basarisiz", e)
             }

@@ -94,7 +94,7 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/topBar" />
 
-    <!-- Manual HDR Launch FAB (always available on video pages) -->
+    <!-- Manual HDR Launch FAB -->
     <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
         android:id="@+id/fabPlayHdr"
         android:layout_width="wrap_content"

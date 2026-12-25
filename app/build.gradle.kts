@@ -11,8 +11,8 @@ android {
         applicationId = "com.matetube.hdr"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0-diag"
+        versionCode = 3
+        versionName = "1.2.0-proxy"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -69,7 +69,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    // Embedded libmpv (Vulkan / OpenGL ES + libplacebo + dav1d 10-bit software decoding)
+    // Embedded libmpv (libplacebo gpu-next + dav1d 10-bit software decoding)
     implementation("dev.jdtech.mpv:libmpv:0.5.1")
 
     // Embedded yt-dlp extractor (fallback + cookie-based extraction)

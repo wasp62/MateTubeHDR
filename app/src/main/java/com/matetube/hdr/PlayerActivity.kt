@@ -16,25 +16,23 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.matetube.hdr.databinding.ActivityPlayerBinding
 import dev.jdtech.mpv.MPVLib
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 
 class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private lateinit var binding: ActivityPlayerBinding
     private val prefs by lazy { getSharedPreferences("matetube_prefs", Context.MODE_PRIVATE) }
+    private val streamProxy = LocalStreamProxy()
 
     private var videoId: String = ""
     private var extractedVideo: ExtractedVideo? = null
     private var selectedVideoStream: StreamFormat? = null
-    private var currentHdrMode: HdrRenderMode = HdrRenderMode.VULKAN_HDR10
+    private var currentProxyAudioUrl: String? = null
+    private var currentHdrMode: HdrRenderMode = HdrRenderMode.HDR10_NEXT
 
     private var isMpvInitialized: Boolean = false
     private var isSurfaceReady: Boolean = false
@@ -48,12 +46,10 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var pendingResumeSec: Double = 0.0
     private var audioAttachedForCurrentVideo: Boolean = false
     private var playRequestedAtMs: Long = 0L
-    private var lastHttpStatus: String = "bekleniyor"
     private var lastLoggedStateKey: String = ""
 
     private var pollJob: Job? = null
     private var hideControlsJob: Job? = null
-    private var httpCheckJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,9 +64,15 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         enableImmersiveFullscreen()
 
         currentHdrMode = HdrRenderMode.fromId(
-            prefs.getInt("hdr_render_mode", HdrRenderMode.VULKAN_HDR10.id)
+            prefs.getInt("hdr_render_mode", HdrRenderMode.HDR10_NEXT.id)
         )
         binding.btnHdrMode.text = currentHdrMode.label
+
+        try {
+            streamProxy.start()
+        } catch (e: Exception) {
+            AppLogger.e("PROXY", "Baslatilamadi", e)
+        }
 
         binding.mpvSurface.holder.addCallback(this)
         setupUiControls()
@@ -95,6 +97,7 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         videoId = newId
         extractedVideo = null
         selectedVideoStream = null
+        currentProxyAudioUrl = null
         pendingVideoToPlay = null
         pendingAudioToPlay = null
         AppLogger.i("PLAYER", "Video istendi: videoId=$videoId, mode=${currentHdrMode.name}")
@@ -221,18 +224,18 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         try {
             MPVLib.create(applicationContext)
 
-            // Native libmpv detayli teshis logu (VO/Vulkan/HTTP/FFmpeg hatalarini yakalar)
+            // Clean native log: keep all errors/cplayer/ffmpeg/demux/vd/ad, silence OpenGL pixel-format table spam
             MPVLib.setOptionString("log-file", mpvLogFile.absolutePath)
-            MPVLib.setOptionString("msg-level", "all=v")
+            MPVLib.setOptionString("msg-level", "all=v,vo/gpu/opengl=warn,vo/gpu-next=info")
 
-            // Yazılımsal 10-bit çözme (HarmonyOS 2048px MediaCodec sınırını atlar)
+            // Software 10-bit decode via FFmpeg + dav1d (bypasses HarmonyOS 2048px MediaCodec limit)
             MPVLib.setOptionString("ytdl", "no")
             MPVLib.setOptionString("hwdec", "no")
             MPVLib.setOptionString("vd-lavc-threads", "8")
             MPVLib.setOptionString("vd-lavc-fast", "yes")
             MPVLib.setOptionString("profile", "fast")
 
-            // Ağ, ses ve tampon ayarları
+            // Audio & cache configuration
             MPVLib.setOptionString("ao", "audiotrack,aaudio,opensles")
             MPVLib.setOptionString("tls-verify", "no")
             MPVLib.setOptionString("network-timeout", "15")
@@ -243,25 +246,30 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             MPVLib.setOptionString("demuxer-readahead-secs", "20")
             MPVLib.setOptionString("force-window", "no")
 
-            // VO doğrudan init() öncesi tanımlanır
+            // Video output pipeline
             MPVLib.setOptionString("vo", mode.vo)
             MPVLib.setOptionString("gpu-api", mode.gpuApi)
             MPVLib.setOptionString("gpu-context", mode.gpuContext)
 
             when (mode) {
-                HdrRenderMode.VULKAN_HDR10 -> {
+                HdrRenderMode.HDR10_NEXT -> {
                     MPVLib.setOptionString("target-colorspace-hint", "yes")
+                    MPVLib.setOptionString("tone-mapping", "bt.2446a")
                 }
-                HdrRenderMode.VULKAN_P3_TONEMAP -> {
+                HdrRenderMode.P3_DYNAMIC_500 -> {
                     MPVLib.setOptionString("target-colorspace-hint", "no")
                     MPVLib.setOptionString("target-prim", "display-p3")
                     MPVLib.setOptionString("hdr-compute-peak", "yes")
                     MPVLib.setOptionString("tone-mapping", "bt.2446a")
-                    MPVLib.setOptionString("target-peak", "600")
+                    MPVLib.setOptionString("target-peak", "500")
                 }
-                HdrRenderMode.OPENGL_NEXT_HDR -> {
-                    MPVLib.setOptionString("target-colorspace-hint", "yes")
-                    MPVLib.setOptionString("tone-mapping", "bt.2446a")
+                HdrRenderMode.P3_SPLINE_VIVID -> {
+                    MPVLib.setOptionString("target-colorspace-hint", "no")
+                    MPVLib.setOptionString("target-prim", "display-p3")
+                    MPVLib.setOptionString("hdr-compute-peak", "yes")
+                    MPVLib.setOptionString("tone-mapping", "spline")
+                    MPVLib.setOptionString("target-peak", "400")
+                    MPVLib.setOptionString("hdr-contrast-recovery", "0.3")
                 }
                 HdrRenderMode.OPENGL_CLASSIC -> {
                     MPVLib.setOptionString("target-prim", "display-p3")
@@ -377,46 +385,6 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun probeStreamUrls(video: StreamFormat, audio: StreamFormat?) {
-        httpCheckJob?.cancel()
-        lastHttpStatus = "kontrol..."
-        httpCheckJob = lifecycleScope.launch(Dispatchers.IO) {
-            val vidRes = probeSingleUrl("VIDEO", video)
-            val audRes = if (video.isVideoOnly && audio != null) probeSingleUrl("AUDIO", audio) else "yok"
-            AppLogger.i("HTTP_PROBE", "Video=$vidRes | Audio=$audRes")
-            withContext(Dispatchers.Main) {
-                lastHttpStatus = vidRes
-            }
-        }
-    }
-
-    private fun probeSingleUrl(label: String, stream: StreamFormat): String {
-        val t0 = System.currentTimeMillis()
-        return try {
-            val conn = (URL(stream.url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 6000
-                readTimeout = 6000
-                instanceFollowRedirects = true
-                setRequestProperty("Range", "bytes=0-1")
-                stream.userAgent?.let { setRequestProperty("User-Agent", it) }
-            }
-            try {
-                val code = conn.responseCode
-                val ct = conn.contentType ?: "?"
-                val cr = conn.getHeaderField("Content-Range") ?: conn.contentLengthLong.toString()
-                val dt = System.currentTimeMillis() - t0
-                AppLogger.i("HTTP_PROBE", "$label HTTP $code (${dt}ms) ct=$ct range=$cr url=${AppLogger.sanitizeUrl(stream.url)}")
-                "HTTP $code"
-            } finally {
-                conn.disconnect()
-            }
-        } catch (e: Exception) {
-            AppLogger.e("HTTP_PROBE", "$label baglanti hatasi", e)
-            "Ağ:${e.javaClass.simpleName}"
-        }
-    }
-
     private fun playStream(video: StreamFormat, audio: StreamFormat?, resumeAtSec: Double) {
         selectedVideoStream = video
         binding.btnQualityPicker.text = video.displayLabel()
@@ -425,7 +393,6 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         audioAttachedForCurrentVideo = false
         playRequestedAtMs = System.currentTimeMillis()
         lastLoggedStateKey = ""
-        probeStreamUrls(video, audio)
 
         if (!isSurfaceReady || !binding.mpvSurface.holder.surface.isValid) {
             AppLogger.i("PLAYER", "playStream beklemeye alindi (surface hazir degil)")
@@ -444,8 +411,12 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             return
         }
 
-        video.userAgent?.let { ua ->
-            MPVLib.setPropertyString("user-agent", ua)
+        // Route HTTPS YouTube streams through our local BoringSSL proxy (plain http://127.0.0.1)
+        val localVideoUrl = streamProxy.registerStream("video", video.url, video.userAgent)
+        currentProxyAudioUrl = if (video.isVideoOnly && audio != null) {
+            streamProxy.registerStream("audio", audio.url, audio.userAgent ?: video.userAgent)
+        } else {
+            null
         }
 
         if (resumeAtSec > 1.0) {
@@ -454,8 +425,8 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             MPVLib.setPropertyString("start", "none")
         }
 
-        AppLogger.i("PLAYER", "MPV loadfile gonderiliyor: ${AppLogger.sanitizeUrl(video.url)} resume=${resumeAtSec.toInt()}s")
-        MPVLib.command(arrayOf("loadfile", video.url, "replace"))
+        AppLogger.i("PLAYER", "MPV loadfile (proxy): $localVideoUrl resume=${resumeAtSec.toInt()}s")
+        MPVLib.command(arrayOf("loadfile", localVideoUrl, "replace"))
         MPVLib.setPropertyString("pause", "no")
         scheduleHideControls()
     }
@@ -540,17 +511,19 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 val stateKey = "vo=$currentVo|ao=$currentAo|idle=$idleActive|core=$coreIdle|dur=${duration > 0}|res=${w}x${h}|g=$gamma|a=$adec"
                 if (stateKey != lastLoggedStateKey) {
                     lastLoggedStateKey = stateKey
-                    AppLogger.i("MPV_STATE", "$stateKey | http=$lastHttpStatus | cache=$demuxCache | vdec=${vdec.take(30)}")
+                    AppLogger.i("MPV_STATE", "$stateKey | cache=$demuxCache | vdec=${vdec.take(36)}")
+                }
+
+                // Attach proxied DASH audio track as soon as video metadata loads
+                val proxyAud = currentProxyAudioUrl
+                if (!audioAttachedForCurrentVideo && duration > 0.0 && !proxyAud.isNullOrBlank()) {
+                    audioAttachedForCurrentVideo = true
+                    AppLogger.i("PLAYER", "audio-add (proxy): $proxyAud")
+                    MPVLib.command(arrayOf("audio-add", proxyAud, "select"))
+                    MPVLib.setPropertyString("aid", "auto")
                 }
 
                 val vid = selectedVideoStream
-                val aud = extractedVideo?.bestAudio
-                if (!audioAttachedForCurrentVideo && duration > 0.0 && vid != null && vid.isVideoOnly && aud != null) {
-                    audioAttachedForCurrentVideo = true
-                    AppLogger.i("PLAYER", "audio-add gonderiliyor: ${AppLogger.sanitizeUrl(aud.url)}")
-                    MPVLib.command(arrayOf("audio-add", aud.url, "select"))
-                }
-
                 if (timePos > 0.1 && !pausedForCache) {
                     binding.loadingOverlay.visibility = View.GONE
                 } else if (vid != null) {
@@ -560,10 +533,9 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     binding.tvLoadingStatus.text = buildString {
                         append(vid.displayLabel())
                         append(" yükleniyor... (${elapsedSec}s)\n")
-                        append("$lastHttpStatus | VO: $voDisplay | Tampon: %$cachePct ($demuxCache) | Idle: ")
-                        append(if (idleActive) "evet" else "hayır")
+                        append("Proxy:${streamProxy.port} | VO: $voDisplay | Tampon: %$cachePct ($demuxCache)")
                         if (elapsedSec >= 6L) {
-                            append("\nTakılı kaldıysa üstten 'Mod 3 / Mod 4' dene veya kırmızı 'LOG' butonuna bas.")
+                            append("\nTakılı kaldıysa üstten 'Kalite'de VP9.2 dene veya 'LOG'a bas.")
                         }
                     }
                 }
@@ -680,8 +652,8 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         AppLogger.i("PLAYER", "onDestroy")
-        httpCheckJob?.cancel()
         destroyMpvEngine()
+        streamProxy.stop()
         super.onDestroy()
     }
 

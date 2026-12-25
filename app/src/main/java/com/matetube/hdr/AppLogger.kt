@@ -45,7 +45,7 @@ object AppLogger {
         }
 
         deviceHeaderCache = buildDeviceAndHardwareReport(ctx)
-        i("APP", "MateTube HDR 1.1.0-diag baslatildi")
+        i("APP", "MateTube HDR 1.2.0-proxy baslatildi")
     }
 
     fun i(tag: String, msg: String) = append("I", tag, msg)
@@ -149,7 +149,7 @@ object AppLogger {
         }
         sb.append(traceSnapshot.ifBlank { "(henuz kayit yok)" }).append("\n\n")
 
-        sb.append("--- LIBMPV NATIVE LOG (SON SATIRLAR) ---\n")
+        sb.append("--- LIBMPV NATIVE LOG (FILTRELENMIS) ---\n")
         val mpvFile = getMpvLogFile(ctx)
         if (mpvFile.exists() && mpvFile.length() > 0L) {
             try {
@@ -157,12 +157,14 @@ object AppLogger {
                 val importantLines = rawLines
                     .filter { line ->
                         val lower = line.lowercase(Locale.US)
-                        !lower.contains("v] [cplayer] set property:") &&
-                            !lower.contains("d] [ffmpeg]")
+                        !lower.contains("][d][vo/gpu") &&
+                            !lower.contains("][d][vo/gpu-next") &&
+                            !lower.contains("][v][cplayer] set property:") &&
+                            !lower.contains("][d][ffmpeg]")
                     }
                     .takeLast(180)
                     .map { redactUrlsInLine(it) }
-                sb.append("Toplam ham mpv satiri: ${rawLines.size}\n")
+                sb.append("Toplam ham mpv satiri: ${rawLines.size} | Gosterilen: ${importantLines.size}\n")
                 sb.append(importantLines.joinToString("\n"))
             } catch (e: Exception) {
                 sb.append("mpv log okunamadi: ${e.message}")
@@ -256,35 +258,6 @@ object AppLogger {
             }
         } catch (e: Exception) {
             sb.append("Display sorgu hatasi: ${e.message}\n")
-        }
-
-        sb.append("--- VIDEO KODEK COZUCULER (VP9 / AV1 / HEVC) ---\n")
-        try {
-            val targetMimes = setOf("video/x-vnd.on2.vp9", "video/av01", "video/hevc")
-            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-            var count = 0
-            for (info in list) {
-                if (info.isEncoder) continue
-                for (mime in info.supportedTypes) {
-                    if (mime.lowercase(Locale.US) in targetMimes) {
-                        val caps = info.getCapabilitiesForType(mime)
-                        val vcaps = caps.videoCapabilities
-                        val maxW = vcaps?.supportedWidths?.upper ?: 0
-                        val maxH = vcaps?.supportedHeights?.upper ?: 0
-                        val isHw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            info.isHardwareAccelerated
-                        } else {
-                            !info.name.startsWith("OMX.google.") && !info.name.startsWith("c2.android.")
-                        }
-                        val profiles = caps.profileLevels.map { it.profile }.distinct().take(6)
-                        sb.append("  ${info.name} [$mime] hw=$isHw max=${maxW}x${maxH} profiles=$profiles\n")
-                        count++
-                    }
-                }
-            }
-            if (count == 0) sb.append("  (eslesen cozucu bulunamadi)\n")
-        } catch (e: Exception) {
-            sb.append("  Codec tarama hatasi: ${e.message}\n")
         }
 
         return sb.toString()
