@@ -25,19 +25,25 @@ data class StreamFormat(
     val tbr: Double,
     val ext: String,
     val userAgent: String?,
-    val sourceClient: String = ""
+    val sourceClient: String = "",
+    val contentLength: Long = -1L,
+    val deliveryMode: StreamDeliveryMode = StreamDeliveryMode.DIRECT_RANGE
 ) {
     val isVideoOnly: Boolean
-        get() = vcodec != "none" && vcodec.isNotBlank() && (acodec == "none" || acodec.isBlank())
+        get() = deliveryMode != StreamDeliveryMode.HLS_MANIFEST &&
+            vcodec != "none" && vcodec.isNotBlank() && (acodec == "none" || acodec.isBlank())
 
     val isAudioOnly: Boolean
-        get() = (vcodec == "none" || vcodec.isBlank()) && acodec != "none" && acodec.isNotBlank()
+        get() = deliveryMode != StreamDeliveryMode.HLS_MANIFEST &&
+            (vcodec == "none" || vcodec.isBlank()) && acodec != "none" && acodec.isNotBlank()
 
     val isMuxed: Boolean
-        get() = vcodec != "none" && vcodec.isNotBlank() && acodec != "none" && acodec.isNotBlank()
+        get() = deliveryMode == StreamDeliveryMode.HLS_MANIFEST ||
+            (vcodec != "none" && vcodec.isNotBlank() && acodec != "none" && acodec.isNotBlank())
 
     val shortCodec: String
         get() = when {
+            deliveryMode == StreamDeliveryMode.HLS_MANIFEST -> "HLS"
             vcodec.startsWith("av01") -> "AV1"
             vcodec.startsWith("vp09.02") -> "VP9.2"
             vcodec.startsWith("vp9") || vcodec.startsWith("vp09") -> "VP9"
@@ -46,6 +52,10 @@ data class StreamFormat(
         }
 
     fun displayLabel(): String {
+        if (deliveryMode == StreamDeliveryMode.HLS_MANIFEST) {
+            val h = if (height > 0) "${height}p" else "Auto"
+            return if (isHdr) "$h ★ HDR (HLS)" else "$h (HLS)"
+        }
         val hdrTag = if (isHdr) " ★ HDR" else " SDR"
         val fpsTag = if (fps > 0) "$fps" else ""
         return "${height}p${fpsTag}${hdrTag} ($shortCodec)"
@@ -62,6 +72,9 @@ data class ExtractedVideo(
 
 object YouTubeExtractor {
 
+    @Volatile
+    var capturedWebPoToken: String? = null
+
     private data class InnerTubeClientProfile(
         val label: String,
         val clientName: String,
@@ -72,7 +85,8 @@ object YouTubeExtractor {
         val deviceModel: String,
         val osName: String,
         val osVersion: String,
-        val androidSdkVersion: Int? = null
+        val androidSdkVersion: Int? = null,
+        val checkHlsFallback: Boolean = false
     )
 
     private data class CookieExport(
@@ -82,8 +96,48 @@ object YouTubeExtractor {
         val matchedAuthKeys: List<String>
     )
 
-    // InnerTube-iOS is first because it returns all 10-bit HDR10 AV1 + VP9.2 streams in ~300ms on Wi-Fi without login
+    private data class PlayabilityResult(
+        val playable: Boolean,
+        val deliveryMode: StreamDeliveryMode,
+        val detail: String
+    )
+
     private val innerTubeProfiles = listOf(
+        InnerTubeClientProfile(
+            label = "InnerTube-VISIONOS",
+            clientName = "VISIONOS",
+            clientVersion = "1.02",
+            clientNameHeaderId = "101",
+            userAgent = "com.google.ios.youtube/20.10.4 (RealityDevice17,1; U; CPU OS 26_5 like Mac OS X;)",
+            deviceMake = "Apple",
+            deviceModel = "RealityDevice17,1",
+            osName = "visionOS",
+            osVersion = "26.5.23O471",
+            checkHlsFallback = true
+        ),
+        InnerTubeClientProfile(
+            label = "InnerTube-TV-Samsung",
+            clientName = "TVHTML5",
+            clientVersion = "7.20260707.07.00",
+            clientNameHeaderId = "7",
+            userAgent = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) 94.0.4606.31/7.0 TV Safari/537.36",
+            deviceMake = "Samsung",
+            deviceModel = "SmartTV",
+            osName = "Tizen",
+            osVersion = "7.0"
+        ),
+        InnerTubeClientProfile(
+            label = "InnerTube-VR-1.65",
+            clientName = "ANDROID_VR",
+            clientVersion = "1.65.10",
+            clientNameHeaderId = "28",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            deviceMake = "Oculus",
+            deviceModel = "Quest 3",
+            osName = "Android",
+            osVersion = "12L",
+            androidSdkVersion = 32
+        ),
         InnerTubeClientProfile(
             label = "InnerTube-iOS",
             clientName = "IOS",
@@ -94,31 +148,7 @@ object YouTubeExtractor {
             deviceModel = "iPhone16,2",
             osName = "iPhone",
             osVersion = "18.3.2.22D82",
-            androidSdkVersion = null
-        ),
-        InnerTubeClientProfile(
-            label = "InnerTube-VR-1.61",
-            clientName = "ANDROID_VR",
-            clientVersion = "1.61.48",
-            clientNameHeaderId = "28",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            deviceMake = "Oculus",
-            deviceModel = "Quest 3",
-            osName = "Android",
-            osVersion = "12L",
-            androidSdkVersion = 32
-        ),
-        InnerTubeClientProfile(
-            label = "InnerTube-VR-1.56",
-            clientName = "ANDROID_VR",
-            clientVersion = "1.56.21",
-            clientNameHeaderId = "28",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 10; Quest 2 Build/QQ3A.200805.001) gzip",
-            deviceMake = "Oculus",
-            deviceModel = "Quest 2",
-            osName = "Android",
-            osVersion = "10",
-            androidSdkVersion = 29
+            checkHlsFallback = true
         )
     )
 
@@ -144,93 +174,280 @@ object YouTubeExtractor {
         return null
     }
 
-    suspend fun extract(context: Context, videoId: String): ExtractedVideo = withContext(Dispatchers.IO) {
-        val startMs = System.currentTimeMillis()
-        AppLogger.i("EXTRACT", "=== Basladi videoId=$videoId ===")
+    suspend fun extract(context: Context, videoId: String, targetQuality: TargetQuality): ExtractedVideo =
+        withContext(Dispatchers.IO) {
+            val startMs = System.currentTimeMillis()
+            AppLogger.i("EXTRACT", "=== Basladi videoId=$videoId (hedef=${targetQuality.label}) ===")
 
-        val errorLog = mutableListOf<String>()
-        var bestFallback: ExtractedVideo? = null
+            val errorLog = mutableListOf<String>()
+            var bestPlayableSdr: ExtractedVideo? = null
 
-        val visitorData = fetchVisitorDataIfNeeded()
+            val visitorData = fetchVisitorDataIfNeeded()
 
-        for (profile in innerTubeProfiles) {
-            val t0 = System.currentTimeMillis()
-            try {
-                val parsed = fetchViaInnerTube(videoId, profile, visitorData)
-                val dt = System.currentTimeMillis() - t0
-                val hdrCount = parsed.videoStreams.count { it.isHdr }
-                AppLogger.i(
-                    "EXTRACT",
-                    "${profile.label} BASARILI (${dt}ms): video=${parsed.videoStreams.size}, hdr=$hdrCount, audio=${parsed.bestAudio != null}"
-                )
-                if (parsed.videoStreams.isNotEmpty()) {
-                    if (hdrCount > 0) {
-                        logStreamSummary(parsed)
-                        AppLogger.i("EXTRACT", "=== Bitti (${System.currentTimeMillis() - startMs}ms) kaynak=${profile.label} ===")
-                        return@withContext parsed
-                    }
-                    if (bestFallback == null || parsed.videoStreams.size > bestFallback.videoStreams.size) {
-                        bestFallback = parsed
-                    }
-                } else {
-                    errorLog.add("${profile.label}: bos akis")
-                }
-            } catch (e: Exception) {
-                val dt = System.currentTimeMillis() - t0
-                val msg = e.message?.take(140) ?: e.javaClass.simpleName
-                AppLogger.w("EXTRACT", "${profile.label} hata (${dt}ms): $msg")
-                errorLog.add("${profile.label}: $msg")
-            }
-        }
-
-        if (bestFallback != null) {
-            AppLogger.i("EXTRACT", "HDR bulunamadi, en iyi SDR donuluyor (${bestFallback.sourceLabel})")
-            logStreamSummary(bestFallback)
-            return@withContext bestFallback
-        }
-
-        // Yedek yt-dlp
-        try {
-            if (!MateTubeApp.isYoutubeDlReady) {
-                YoutubeDL.getInstance().init(context.applicationContext)
-                MateTubeApp.isYoutubeDlReady = true
-            }
-
-            val cookieExport = exportWebViewCookies(context)
-            val url = "https://www.youtube.com/watch?v=$videoId"
-            val ytdlpPlans = mutableListOf<Triple<String, String?, File?>>()
-            if (cookieExport.isLoggedIn && cookieExport.file != null) {
-                ytdlpPlans.add(Triple("ytdlp-tv-cookies", "youtube:player_client=tv,web", cookieExport.file))
-                ytdlpPlans.add(Triple("ytdlp-default-cookies", null, cookieExport.file))
-            }
-            ytdlpPlans.add(Triple("ytdlp-ios-noweb", "youtube:player_client=ios;player_skip=webpage,configs", null))
-
-            for ((label, clientArgs, cookieFile) in ytdlpPlans) {
+            for (profile in innerTubeProfiles) {
                 val t0 = System.currentTimeMillis()
                 try {
-                    val jsonText = runDumpJson(url, clientArgs, cookieFile)
-                    val parsed = parseYtdlpJson(videoId, jsonText, label)
+                    val (parsed, hlsUrl) = fetchViaInnerTube(videoId, profile, visitorData)
                     val dt = System.currentTimeMillis() - t0
-                    AppLogger.i("EXTRACT", "$label BASARILI (${dt}ms): video=${parsed.videoStreams.size}")
-                    if (parsed.videoStreams.isNotEmpty()) {
-                        logStreamSummary(parsed)
-                        return@withContext parsed
+                    val hdrCount = parsed.videoStreams.count { it.isHdr }
+                    AppLogger.i(
+                        "EXTRACT",
+                        "${profile.label} yanit (${dt}ms): video=${parsed.videoStreams.size}, hdr=$hdrCount, audio=${parsed.bestAudio != null}, hls=${!hlsUrl.isNullOrBlank()}"
+                    )
+
+                    val testCandidate = pickBestStream(parsed.videoStreams, targetQuality)
+                    if (testCandidate != null) {
+                        val probe = verifyStreamPlayable(testCandidate)
+                        AppLogger.i("EXTRACT", "${profile.label} dogrulama (${testCandidate.displayLabel()}): ${probe.detail}")
+
+                        if (probe.playable) {
+                            val updatedVideos = parsed.videoStreams.map {
+                                it.copy(deliveryMode = probe.deliveryMode)
+                            }
+                            val updatedAudio = parsed.bestAudio?.copy(deliveryMode = probe.deliveryMode)
+                            val verified = parsed.copy(
+                                videoStreams = updatedVideos,
+                                bestAudio = updatedAudio
+                            )
+                            if (hdrCount > 0) {
+                                logStreamSummary(verified)
+                                AppLogger.i("EXTRACT", "=== OYNATILABILIR HDR BULUNDU (${System.currentTimeMillis() - startMs}ms) kaynak=${profile.label} (${probe.deliveryMode}) ===")
+                                return@withContext verified
+                            }
+                            if (bestPlayableSdr == null || verified.videoStreams.size > bestPlayableSdr.videoStreams.size) {
+                                bestPlayableSdr = verified
+                            }
+                        } else {
+                            errorLog.add("${profile.label}: akis reddedildi (${probe.detail})")
+                        }
+                    }
+
+                    if (profile.checkHlsFallback && !hlsUrl.isNullOrBlank()) {
+                        val hlsCheck = verifyHlsManifestPlayable(hlsUrl, profile.userAgent)
+                        AppLogger.i("EXTRACT", "${profile.label} HLS dogrulama: ${hlsCheck.detail}")
+                        if (hlsCheck.playable) {
+                            val hlsStream = StreamFormat(
+                                formatId = "hls",
+                                url = hlsUrl,
+                                height = 2160,
+                                fps = 60,
+                                vcodec = "hls",
+                                acodec = "aac",
+                                dynamicRange = if (hlsCheck.detail.contains("HDR")) "HDR10" else "SDR",
+                                isHdr = hlsCheck.detail.contains("HDR"),
+                                tbr = 0.0,
+                                ext = "m3u8",
+                                userAgent = profile.userAgent,
+                                sourceClient = "${profile.label}-HLS",
+                                deliveryMode = StreamDeliveryMode.HLS_MANIFEST
+                            )
+                            val hlsVideo = ExtractedVideo(
+                                videoId = videoId,
+                                title = parsed.title,
+                                videoStreams = listOf(hlsStream),
+                                bestAudio = null,
+                                sourceLabel = "${profile.label}-HLS"
+                            )
+                            if (hlsStream.isHdr) {
+                                AppLogger.i("EXTRACT", "=== OYNATILABILIR HLS HDR BULUNDU (${System.currentTimeMillis() - startMs}ms) ===")
+                                return@withContext hlsVideo
+                            }
+                            if (bestPlayableSdr == null) {
+                                bestPlayableSdr = hlsVideo
+                            }
+                        }
                     }
                 } catch (e: Exception) {
                     val dt = System.currentTimeMillis() - t0
-                    val msg = e.message?.lines()?.lastOrNull { it.isNotBlank() }?.take(180) ?: "hata"
-                    AppLogger.w("EXTRACT", "$label hata (${dt}ms): $msg")
-                    errorLog.add("$label: $msg")
+                    val msg = e.message?.take(140) ?: e.javaClass.simpleName
+                    AppLogger.w("EXTRACT", "${profile.label} hata (${dt}ms): $msg")
+                    errorLog.add("${profile.label}: $msg")
                 }
             }
-        } catch (e: Exception) {
-            AppLogger.e("EXTRACT", "yt-dlp faz hatasi", e)
-            errorLog.add("ytdlp-init: ${e.message?.take(120)}")
+
+            try {
+                if (!MateTubeApp.isYoutubeDlReady) {
+                    YoutubeDL.getInstance().init(context.applicationContext)
+                    MateTubeApp.isYoutubeDlReady = true
+                }
+
+                val cookieExport = exportWebViewCookies(context)
+                val url = "https://www.youtube.com/watch?v=$videoId"
+                val pot = capturedWebPoToken
+
+                val ytdlpPlans = mutableListOf<Triple<String, String?, File?>>()
+                ytdlpPlans.add(Triple("ytdlp-tv_samsung", "youtube:player_client=tv_samsung,visionos;player_skip=webpage,configs", null))
+                if (cookieExport.isLoggedIn && cookieExport.file != null) {
+                    val args = if (!pot.isNullOrBlank()) {
+                        "youtube:player_client=tv_samsung,web,mweb;po_token=web.gvs+$pot,mweb.gvs+$pot"
+                    } else {
+                        "youtube:player_client=tv_samsung,tv,web"
+                    }
+                    ytdlpPlans.add(Triple("ytdlp-cookies", args, cookieExport.file))
+                }
+                ytdlpPlans.add(Triple("ytdlp-default", null, if (cookieExport.isLoggedIn) cookieExport.file else null))
+
+                for ((label, clientArgs, cookieFile) in ytdlpPlans) {
+                    val t0 = System.currentTimeMillis()
+                    try {
+                        val jsonText = runDumpJson(url, clientArgs, cookieFile)
+                        val parsed = parseYtdlpJson(videoId, jsonText, label)
+                        val dt = System.currentTimeMillis() - t0
+                        val hdrCount = parsed.videoStreams.count { it.isHdr }
+                        AppLogger.i("EXTRACT", "$label yanit (${dt}ms): video=${parsed.videoStreams.size}, hdr=$hdrCount, audio=${parsed.bestAudio != null}")
+
+                        val candidate = pickBestStream(parsed.videoStreams, targetQuality)
+                        if (candidate != null) {
+                            val probe = verifyStreamPlayable(candidate)
+                            AppLogger.i("EXTRACT", "$label dogrulama (${candidate.displayLabel()}): ${probe.detail}")
+                            if (probe.playable) {
+                                val verified = parsed.copy(
+                                    videoStreams = parsed.videoStreams.map { it.copy(deliveryMode = probe.deliveryMode) },
+                                    bestAudio = parsed.bestAudio?.copy(deliveryMode = probe.deliveryMode)
+                                )
+                                if (hdrCount > 0) {
+                                    logStreamSummary(verified)
+                                    AppLogger.i("EXTRACT", "=== OYNATILABILIR HDR BULUNDU (${System.currentTimeMillis() - startMs}ms) kaynak=$label ===")
+                                    return@withContext verified
+                                }
+                                if (bestPlayableSdr == null || verified.videoStreams.size > bestPlayableSdr.videoStreams.size) {
+                                    bestPlayableSdr = verified
+                                }
+                            } else {
+                                errorLog.add("$label: akis reddedildi (${probe.detail})")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        val dt = System.currentTimeMillis() - t0
+                        val msg = e.message?.lines()?.lastOrNull { it.isNotBlank() }?.take(160) ?: "hata"
+                        AppLogger.w("EXTRACT", "$label hata (${dt}ms): $msg")
+                        errorLog.add("$label: $msg")
+                    }
+                }
+            } catch (e: Exception) {
+                AppLogger.e("EXTRACT", "yt-dlp faz hatasi", e)
+                errorLog.add("ytdlp-init: ${e.message?.take(120)}")
+            }
+
+            if (bestPlayableSdr != null) {
+                AppLogger.i("EXTRACT", "HDR oynatilir kaynak yok, dogrulanmis en iyi akis donuluyor: ${bestPlayableSdr.sourceLabel}")
+                logStreamSummary(bestPlayableSdr)
+                return@withContext bestPlayableSdr
+            }
+
+            val finalError = errorLog.joinToString("\n• ", prefix = "• ")
+            AppLogger.e("EXTRACT", "TUM MOTORLAR BASARISIZ VEYA 403:\n$finalError")
+            throw IllegalStateException(finalError)
         }
 
-        val finalError = errorLog.joinToString("\n• ", prefix = "• ")
-        AppLogger.e("EXTRACT", "TUM MOTORLAR BASARISIZ:\n$finalError")
-        throw IllegalStateException(finalError)
+    private fun verifyStreamPlayable(stream: StreamFormat): PlayabilityResult {
+        val directCode = probeBytes(stream.url, stream.userAgent, sendRangeHeader = "bytes=0-", minBytes = 64)
+        if (directCode.first in 200..299 && directCode.second >= 64) {
+            return PlayabilityResult(
+                playable = true,
+                deliveryMode = StreamDeliveryMode.DIRECT_RANGE,
+                detail = "DIRECT HTTP ${directCode.first} (${directCode.second}B okundu)"
+            )
+        }
+
+        val sep = if (stream.url.contains("?")) "&" else "?"
+        val chunkUrl = "${stream.url}${sep}range=0-262143"
+        val chunkCode = probeBytes(chunkUrl, stream.userAgent, sendRangeHeader = null, minBytes = 64)
+        if (chunkCode.first in 200..299 && chunkCode.second >= 64) {
+            return PlayabilityResult(
+                playable = true,
+                deliveryMode = StreamDeliveryMode.QUERY_RANGE_CHUNKED,
+                detail = "CHUNKED HTTP ${chunkCode.first} (${chunkCode.second}B okundu, direct=${directCode.first})"
+            )
+        }
+
+        return PlayabilityResult(
+            playable = false,
+            deliveryMode = StreamDeliveryMode.DIRECT_RANGE,
+            detail = "Direct=HTTP ${directCode.first}, Chunk=HTTP ${chunkCode.first}"
+        )
+    }
+
+    private fun probeBytes(
+        urlStr: String,
+        userAgent: String?,
+        sendRangeHeader: String?,
+        minBytes: Int
+    ): Pair<Int, Int> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 7000
+                readTimeout = 7000
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", "*/*")
+                setRequestProperty("Accept-Encoding", "identity")
+                userAgent?.let { setRequestProperty("User-Agent", it) }
+                if (!sendRangeHeader.isNullOrBlank()) {
+                    setRequestProperty("Range", sendRangeHeader)
+                }
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                return code to 0
+            }
+            val buf = ByteArray(4096)
+            var readTotal = 0
+            conn.inputStream.use { inp ->
+                while (readTotal < minBytes) {
+                    val r = inp.read(buf)
+                    if (r <= 0) break
+                    readTotal += r
+                }
+            }
+            code to readTotal
+        } catch (_: Exception) {
+            -1 to 0
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun verifyHlsManifestPlayable(hlsUrl: String, userAgent: String?): PlayabilityResult {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(hlsUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 7000
+                readTimeout = 7000
+                instanceFollowRedirects = true
+                userAgent?.let { setRequestProperty("User-Agent", it) }
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                return PlayabilityResult(false, StreamDeliveryMode.HLS_MANIFEST, "HLS master HTTP $code")
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            if (!body.contains("#EXTM3U")) {
+                return PlayabilityResult(false, StreamDeliveryMode.HLS_MANIFEST, "Gecersiz M3U8")
+            }
+            val hasHdr = body.contains("VIDEO-RANGE=PQ", true) || body.contains("VIDEO-RANGE=HLG", true)
+            val variantUrl = body.lines().firstOrNull { it.startsWith("http") }
+            if (variantUrl != null) {
+                val segCheck = probeBytes(variantUrl, userAgent, sendRangeHeader = null, minBytes = 32)
+                if (segCheck.first !in 200..299) {
+                    return PlayabilityResult(false, StreamDeliveryMode.HLS_MANIFEST, "HLS variant HTTP ${segCheck.first}")
+                }
+            }
+            val hdrLabel = if (hasHdr) "HDR" else "SDR"
+            PlayabilityResult(true, StreamDeliveryMode.HLS_MANIFEST, "HLS OK ($hdrLabel, len=${body.length})")
+        } catch (e: Exception) {
+            PlayabilityResult(false, StreamDeliveryMode.HLS_MANIFEST, "HLS hata: ${e.javaClass.simpleName}")
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun logStreamSummary(video: ExtractedVideo) {
@@ -332,7 +549,7 @@ object YouTubeExtractor {
         videoId: String,
         profile: InnerTubeClientProfile,
         visitorData: String?
-    ): ExtractedVideo {
+    ): Pair<ExtractedVideo, String?> {
         val payload = JSONObject().apply {
             put("videoId", videoId)
             put("context", buildClientContext(profile, visitorData))
@@ -358,11 +575,13 @@ object YouTubeExtractor {
         val streamingData = root.optJSONObject("streamingData")
             ?: throw IllegalStateException("streamingData yok")
 
+        val hlsManifestUrl = streamingData.optString("hlsManifestUrl", "").takeIf { it.startsWith("http") }
+
         val allFormats = mutableListOf<StreamFormat>()
         collectInnerTubeFormats(streamingData.optJSONArray("adaptiveFormats"), profile, allFormats)
         collectInnerTubeFormats(streamingData.optJSONArray("formats"), profile, allFormats)
 
-        return finalizeExtractedVideo(videoId, title, allFormats, profile.label)
+        return finalizeExtractedVideo(videoId, title, allFormats, profile.label) to hlsManifestUrl
     }
 
     private fun collectInnerTubeFormats(
@@ -398,6 +617,7 @@ object YouTubeExtractor {
             val fps = f.optInt("fps", 0)
             val bitrateKbps = f.optDouble("bitrate", 0.0) / 1000.0
             val qualityLabel = f.optString("qualityLabel", "")
+            val contentLength = f.optString("contentLength", "-1").toLongOrNull() ?: -1L
 
             val colorInfo = f.optJSONObject("colorInfo")
             val transfer = colorInfo?.optString("transferCharacteristics", "").orEmpty()
@@ -425,7 +645,8 @@ object YouTubeExtractor {
                     tbr = bitrateKbps,
                     ext = if (mimeType.contains("webm")) "webm" else "mp4",
                     userAgent = profile.userAgent,
-                    sourceClient = profile.label
+                    sourceClient = profile.label,
+                    contentLength = contentLength
                 )
             )
         }
@@ -516,6 +737,9 @@ object YouTubeExtractor {
             val acodec = f.optString("acodec", "none")
             if ((vcodec == "none" || vcodec.isBlank()) && (acodec == "none" || acodec.isBlank())) continue
 
+            val protocol = f.optString("protocol", "")
+            val isHls = protocol.contains("m3u8", true) || streamUrl.contains(".m3u8")
+
             val height = f.optInt("height", 0)
             val fps = f.optDouble("fps", 0.0).toInt()
             val tbr = f.optDouble("tbr", f.optDouble("abr", 0.0))
@@ -524,6 +748,7 @@ object YouTubeExtractor {
             val formatNote = f.optString("format_note", "")
             val headers = f.optJSONObject("http_headers")
             val ua = headers?.optString("User-Agent", null)
+            val clen = f.optLong("filesize", f.optLong("filesize_approx", -1L))
 
             val isHdr = isHdrFormat(dynamicRange, vcodec, formatNote)
 
@@ -540,7 +765,9 @@ object YouTubeExtractor {
                     tbr = tbr,
                     ext = ext,
                     userAgent = ua,
-                    sourceClient = sourceLabel
+                    sourceClient = sourceLabel,
+                    contentLength = clen,
+                    deliveryMode = if (isHls) StreamDeliveryMode.HLS_MANIFEST else StreamDeliveryMode.DIRECT_RANGE
                 )
             )
         }
