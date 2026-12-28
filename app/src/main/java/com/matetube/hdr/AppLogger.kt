@@ -44,7 +44,7 @@ object AppLogger {
         }
 
         deviceHeaderCache = buildDeviceAndHardwareReport(ctx)
-        i("APP", "MateTube HDR 1.3.0-unblock baslatildi")
+        i("APP", "MateTube HDR 1.4.0-gestures baslatildi")
     }
 
     fun i(tag: String, msg: String) = append("I", tag, msg)
@@ -161,7 +161,9 @@ object AppLogger {
                             !lower.contains("][v][cplayer] set property:") &&
                             !lower.contains("][d][ffmpeg]") &&
                             !lower.contains("][d][cplayer] run command: define-section") &&
-                            !lower.contains("][d][cplayer] run command: enable-section")
+                            !lower.contains("][d][cplayer] run command: enable-section") &&
+                            !lower.contains("not all references are available") &&
+                            !lower.contains("error while decoding frame!")
                     }
                     .takeLast(140)
                     .map { redactUrlsInLine(it) }

@@ -8,41 +8,41 @@ enum class HdrRenderMode(
     val gpuApi: String,
     val gpuContext: String
 ) {
-    HDR10_NEXT(
+    GPU_P3_BALANCED(
         id = 0,
-        label = "Mod 1: HDR10 Next",
-        description = "libplacebo gpu-next + HDR10 renk uzayı sinyali (Tandem OLED HDR penceresi)",
-        vo = "gpu-next",
-        gpuApi = "opengl",
-        gpuContext = "android"
-    ),
-    P3_DYNAMIC_500(
-        id = 1,
-        label = "Mod 2: P3 Dinamik HDR",
-        description = "Display-P3 + bt.2446a dinamik zirve hesaplama (500 nit panel kalibrasyonu)",
-        vo = "gpu-next",
-        gpuApi = "opengl",
-        gpuContext = "android"
-    ),
-    P3_SPLINE_VIVID(
-        id = 2,
-        label = "Mod 3: P3 Spline Canlı",
-        description = "Display-P3 + Spline ton eğrisi + yüksek kontrast kurtarma",
-        vo = "gpu-next",
-        gpuApi = "opengl",
-        gpuContext = "android"
-    ),
-    OPENGL_CLASSIC(
-        id = 3,
-        label = "Mod 4: OpenGL Klasik",
-        description = "En hafif/uyumlu mod: klasik vo=gpu + bt.2446a ton haritalama",
+        label = "Mod 1: HDR Dengeli (P3)",
+        description = "Akıcı 60fps: vo=gpu + Display-P3 + bt.2446a (500 nit panel dengesi)",
         vo = "gpu",
+        gpuApi = "opengl",
+        gpuContext = "android"
+    ),
+    GPU_P3_VIVID(
+        id = 1,
+        label = "Mod 2: HDR Canlı (Spline)",
+        description = "Akıcı 60fps: Yüksek parlaklık ve kontrastlı Spline HDR ton eğrisi",
+        vo = "gpu",
+        gpuApi = "opengl",
+        gpuContext = "android"
+    ),
+    GPU_HDR10_RAW(
+        id = 2,
+        label = "Mod 3: Doğrudan HDR10 (PQ)",
+        description = "Akıcı 60fps: Ham BT.2020 + PQ sinyalini doğrudan HDR penceresine gönderir",
+        vo = "gpu",
+        gpuApi = "opengl",
+        gpuContext = "android"
+    ),
+    GPU_NEXT_LITE(
+        id = 3,
+        label = "Mod 4: Next HDR (Hafif)",
+        description = "Deneysel: Compute shader kapalı (hdr-compute-peak=no) hafif libplacebo",
+        vo = "gpu-next",
         gpuApi = "opengl",
         gpuContext = "android"
     );
 
     companion object {
-        fun fromId(id: Int): HdrRenderMode = entries.firstOrNull { it.id == id } ?: HDR10_NEXT
+        fun fromId(id: Int): HdrRenderMode = entries.firstOrNull { it.id == id } ?: GPU_P3_BALANCED
     }
 }
 

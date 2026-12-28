@@ -39,6 +39,39 @@
             android:textSize="13sp" />
     </LinearLayout>
 
+    <!-- Swipe Gesture Indicator (Left: Brightness, Right: Volume) -->
+    <LinearLayout
+        android:id="@+id/gestureOverlay"
+        android:layout_width="210dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_pill_dark"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="14dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvGestureLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Parlaklık %50"
+            android:textColor="@color/accent_gold"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <ProgressBar
+            android:id="@+id/pbGestureLevel"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="8dp"
+            android:layout_marginTop="10dp"
+            android:max="100"
+            android:progress="50"
+            android:progressTint="@color/accent_gold" />
+    </LinearLayout>
+
     <TextView
         android:id="@+id/tvTelemetryHud"
         android:layout_width="wrap_content"
@@ -129,7 +162,7 @@
                 android:background="@drawable/bg_pill_gold"
                 android:gravity="center"
                 android:paddingHorizontal="12dp"
-                android:text="Mod 1: HDR10 Next"
+                android:text="Mod 1: HDR Dengeli (P3)"
                 android:textColor="@color/oled_black"
                 android:textSize="12sp"
                 android:textStyle="bold" />

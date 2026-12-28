@@ -1,12 +1,17 @@
 package com.matetube.hdr
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.SeekBar
@@ -21,18 +26,27 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
+    private enum class SwipeGestureType {
+        NONE,
+        BRIGHTNESS,
+        VOLUME
+    }
+
     private lateinit var binding: ActivityPlayerBinding
     private val prefs by lazy { getSharedPreferences("matetube_prefs", Context.MODE_PRIVATE) }
+    private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     private val streamProxy = LocalStreamProxy()
 
     private var videoId: String = ""
     private var extractedVideo: ExtractedVideo? = null
     private var selectedVideoStream: StreamFormat? = null
     private var currentProxyAudioUrl: String? = null
-    private var currentHdrMode: HdrRenderMode = HdrRenderMode.HDR10_NEXT
+    private var currentHdrMode: HdrRenderMode = HdrRenderMode.GPU_P3_BALANCED
 
     private var isMpvInitialized: Boolean = false
     private var isSurfaceReady: Boolean = false
@@ -50,6 +64,16 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private var pollJob: Job? = null
     private var hideControlsJob: Job? = null
+    private var hideGestureJob: Job? = null
+
+    // Swipe gesture tracking (Left = Brightness, Right = Volume)
+    private var activeGesture: SwipeGestureType = SwipeGestureType.NONE
+    private var touchDownX: Float = 0f
+    private var touchDownY: Float = 0f
+    private var gestureIgnoredEdge: Boolean = false
+    private var gestureStartBrightness: Float = 0.5f
+    private var gestureStartVolume: Float = 0f
+    private var maxMusicVolume: Int = 15
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,8 +87,16 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         setContentView(binding.root)
         enableImmersiveFullscreen()
 
+        // One-time schema migration so users updating from v1.3.0 start on smooth Mod 1 (vo=gpu P3)
+        if (prefs.getInt("mode_schema_ver", 0) < 2) {
+            prefs.edit()
+                .putInt("mode_schema_ver", 2)
+                .putInt("hdr_render_mode", HdrRenderMode.GPU_P3_BALANCED.id)
+                .apply()
+        }
+
         currentHdrMode = HdrRenderMode.fromId(
-            prefs.getInt("hdr_render_mode", HdrRenderMode.HDR10_NEXT.id)
+            prefs.getInt("hdr_render_mode", HdrRenderMode.GPU_P3_BALANCED.id)
         )
         binding.btnHdrMode.text = currentHdrMode.label
 
@@ -76,6 +108,7 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         binding.mpvSurface.holder.addCallback(this)
         setupUiControls()
+        setupSwipeGestures()
 
         handleVideoIntent(intent)
     }
@@ -126,10 +159,6 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun setupUiControls() {
-        binding.rootContainer.setOnClickListener {
-            toggleControls()
-        }
-
         binding.btnBack.setOnClickListener {
             finish()
         }
@@ -205,6 +234,143 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         })
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupSwipeGestures() {
+        val density = resources.displayMetrics.density
+        val edgeGuardPx = 44f * density
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat().coerceAtLeast(18f * density / 2f)
+
+        binding.rootContainer.setOnTouchListener { v, event ->
+            val viewW = v.width.toFloat().coerceAtLeast(1f)
+            val viewH = v.height.toFloat().coerceAtLeast(1f)
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchDownX = event.x
+                    touchDownY = event.y
+                    activeGesture = SwipeGestureType.NONE
+                    gestureIgnoredEdge = (event.y < edgeGuardPx || event.y > (viewH - edgeGuardPx))
+
+                    gestureStartBrightness = getCurrentWindowBrightness()
+                    maxMusicVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    gestureStartVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    if (gestureIgnoredEdge || event.pointerCount > 1) {
+                        return@setOnTouchListener true
+                    }
+
+                    val dx = event.x - touchDownX
+                    val dy = touchDownY - event.y // positive when swiping UP
+
+                    if (activeGesture == SwipeGestureType.NONE) {
+                        if (abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.15f) {
+                            activeGesture = if (touchDownX < viewW * 0.5f) {
+                                SwipeGestureType.BRIGHTNESS
+                            } else {
+                                SwipeGestureType.VOLUME
+                            }
+                            // Reset anchor to avoid initial jump after threshold
+                            touchDownY = event.y
+                            hideGestureJob?.cancel()
+                            binding.gestureOverlay.visibility = View.VISIBLE
+                        }
+                    }
+
+                    if (activeGesture != SwipeGestureType.NONE) {
+                        val adjustedDy = touchDownY - event.y
+                        val sensitivityDistance = (viewH * 0.62f).coerceAtLeast(240f)
+                        val deltaFraction = adjustedDy / sensitivityDistance
+
+                        when (activeGesture) {
+                            SwipeGestureType.BRIGHTNESS -> {
+                                val newBrightness = (gestureStartBrightness + deltaFraction).coerceIn(0.01f, 1.0f)
+                                applyWindowBrightness(newBrightness)
+                                val pct = (newBrightness * 100f).roundToInt().coerceIn(1, 100)
+                                showGestureHud("☀ Parlaklık: %$pct", pct)
+                            }
+                            SwipeGestureType.VOLUME -> {
+                                val newVolFloat = (gestureStartVolume + deltaFraction * maxMusicVolume)
+                                    .coerceIn(0f, maxMusicVolume.toFloat())
+                                val newVolInt = newVolFloat.roundToInt().coerceIn(0, maxMusicVolume)
+                                val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                if (newVolInt != currentVol) {
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVolInt, 0)
+                                }
+                                val pct = ((newVolFloat / maxMusicVolume.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+                                val icon = if (newVolInt == 0) "🔇" else "🔊"
+                                showGestureHud("$icon Ses: %$pct", pct)
+                            }
+                            SwipeGestureType.NONE -> {}
+                        }
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    if (activeGesture == SwipeGestureType.NONE) {
+                        val moveDist = abs(event.x - touchDownX) + abs(event.y - touchDownY)
+                        if (moveDist < touchSlop * 1.5f) {
+                            toggleControls()
+                        }
+                    } else {
+                        scheduleHideGestureHud()
+                    }
+                    activeGesture = SwipeGestureType.NONE
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    if (activeGesture != SwipeGestureType.NONE) {
+                        scheduleHideGestureHud()
+                    }
+                    activeGesture = SwipeGestureType.NONE
+                    true
+                }
+
+                else -> false
+            }
+        }
+    }
+
+    private fun getCurrentWindowBrightness(): Float {
+        val currentAttr = window.attributes.screenBrightness
+        if (currentAttr in 0.01f..1.0f) {
+            return currentAttr
+        }
+        return try {
+            val sys = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+            // Some Huawei devices use 0..255 or 0..10000; normalize safely
+            val maxScale = if (sys > 255) 10000f else 255f
+            (sys / maxScale).coerceIn(0.05f, 1.0f)
+        } catch (_: Exception) {
+            0.5f
+        }
+    }
+
+    private fun applyWindowBrightness(level: Float) {
+        val lp = window.attributes
+        lp.screenBrightness = level.coerceIn(0.01f, 1.0f)
+        window.attributes = lp
+    }
+
+    private fun showGestureHud(label: String, percent: Int) {
+        hideGestureJob?.cancel()
+        binding.gestureOverlay.visibility = View.VISIBLE
+        binding.tvGestureLabel.text = label
+        binding.pbGestureLevel.progress = percent.coerceIn(0, 100)
+    }
+
+    private fun scheduleHideGestureHud() {
+        hideGestureJob?.cancel()
+        hideGestureJob = lifecycleScope.launch {
+            delay(850L)
+            binding.gestureOverlay.visibility = View.GONE
+        }
+    }
+
     private fun initMpvEngine(mode: HdrRenderMode) {
         if (!isSurfaceReady || !binding.mpvSurface.holder.surface.isValid) {
             AppLogger.w("MPV", "initMpvEngine ertelendi: surface henuz hazir degil")
@@ -234,6 +400,9 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             MPVLib.setOptionString("vd-lavc-fast", "yes")
             MPVLib.setOptionString("profile", "fast")
 
+            // Clean keyframe seeking (prevents VP9 reference-frame decode errors on seek/switch)
+            MPVLib.setOptionString("hr-seek", "no")
+
             // Audio & cache configuration
             MPVLib.setOptionString("ao", "audiotrack,aaudio,opensles")
             MPVLib.setOptionString("tls-verify", "no")
@@ -245,34 +414,40 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             MPVLib.setOptionString("demuxer-readahead-secs", "20")
             MPVLib.setOptionString("force-window", "no")
 
-            // Video output pipeline
+            // Video output pipeline (all modes explicitly disable Maleoon-stalling compute shaders)
             MPVLib.setOptionString("vo", mode.vo)
             MPVLib.setOptionString("gpu-api", mode.gpuApi)
             MPVLib.setOptionString("gpu-context", mode.gpuContext)
+            MPVLib.setOptionString("hdr-compute-peak", "no")
 
             when (mode) {
-                HdrRenderMode.HDR10_NEXT -> {
-                    MPVLib.setOptionString("target-colorspace-hint", "yes")
-                    MPVLib.setOptionString("tone-mapping", "bt.2446a")
-                }
-                HdrRenderMode.P3_DYNAMIC_500 -> {
-                    MPVLib.setOptionString("target-colorspace-hint", "no")
+                HdrRenderMode.GPU_P3_BALANCED -> {
                     MPVLib.setOptionString("target-prim", "display-p3")
-                    MPVLib.setOptionString("hdr-compute-peak", "yes")
                     MPVLib.setOptionString("tone-mapping", "bt.2446a")
                     MPVLib.setOptionString("target-peak", "500")
+                    MPVLib.setOptionString("gamut-mapping-mode", "perceptual")
                 }
-                HdrRenderMode.P3_SPLINE_VIVID -> {
+                HdrRenderMode.GPU_P3_VIVID -> {
+                    MPVLib.setOptionString("target-prim", "display-p3")
+                    MPVLib.setOptionString("tone-mapping", "spline")
+                    MPVLib.setOptionString("target-peak", "250")
+                    MPVLib.setOptionString("gamut-mapping-mode", "saturation")
+                }
+                HdrRenderMode.GPU_HDR10_RAW -> {
+                    MPVLib.setOptionString("target-prim", "bt.2020")
+                    MPVLib.setOptionString("target-trc", "pq")
+                    MPVLib.setOptionString("target-colorspace-hint", "yes")
+                }
+                HdrRenderMode.GPU_NEXT_LITE -> {
+                    MPVLib.setOptionString("allow-delayed-peak-detect", "no")
+                    MPVLib.setOptionString("dither", "no")
+                    MPVLib.setOptionString("deband", "no")
+                    MPVLib.setOptionString("scale", "bilinear")
+                    MPVLib.setOptionString("cscale", "bilinear")
                     MPVLib.setOptionString("target-colorspace-hint", "no")
                     MPVLib.setOptionString("target-prim", "display-p3")
-                    MPVLib.setOptionString("hdr-compute-peak", "yes")
-                    MPVLib.setOptionString("tone-mapping", "spline")
-                    MPVLib.setOptionString("target-peak", "400")
-                    MPVLib.setOptionString("hdr-contrast-recovery", "0.3")
-                }
-                HdrRenderMode.OPENGL_CLASSIC -> {
-                    MPVLib.setOptionString("target-prim", "display-p3")
                     MPVLib.setOptionString("tone-mapping", "bt.2446a")
+                    MPVLib.setOptionString("target-peak", "350")
                 }
             }
 
@@ -656,6 +831,7 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         AppLogger.i("PLAYER", "onDestroy")
+        hideGestureJob?.cancel()
         destroyMpvEngine()
         streamProxy.stop()
         super.onDestroy()
