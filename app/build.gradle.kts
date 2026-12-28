@@ -11,8 +11,8 @@ android {
         applicationId = "com.matetube.hdr"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2.0-proxy"
+        versionCode = 4
+        versionName = "1.3.0-unblock"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -72,6 +72,6 @@ dependencies {
     // Embedded libmpv (libplacebo gpu-next + dav1d 10-bit software decoding)
     implementation("dev.jdtech.mpv:libmpv:0.5.1")
 
-    // Embedded yt-dlp extractor (fallback + cookie-based extraction)
+    // Embedded yt-dlp extractor (tv_samsung / visionos / default fallback)
     implementation("io.github.junkfood02.youtubedl-android:library:0.17.2")
 }

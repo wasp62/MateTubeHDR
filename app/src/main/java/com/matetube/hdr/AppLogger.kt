@@ -1,7 +1,6 @@
 package com.matetube.hdr
 
 import android.content.Context
-import android.media.MediaCodecList
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -45,7 +44,7 @@ object AppLogger {
         }
 
         deviceHeaderCache = buildDeviceAndHardwareReport(ctx)
-        i("APP", "MateTube HDR 1.2.0-proxy baslatildi")
+        i("APP", "MateTube HDR 1.3.0-unblock baslatildi")
     }
 
     fun i(tag: String, msg: String) = append("I", tag, msg)
@@ -145,7 +144,7 @@ object AppLogger {
 
         sb.append("--- UYGULAMA AKIS LOGU ---\n")
         val traceSnapshot = synchronized(lock) {
-            memoryLines.takeLast(220).joinToString("\n")
+            memoryLines.takeLast(240).joinToString("\n")
         }
         sb.append(traceSnapshot.ifBlank { "(henuz kayit yok)" }).append("\n\n")
 
@@ -160,9 +159,11 @@ object AppLogger {
                         !lower.contains("][d][vo/gpu") &&
                             !lower.contains("][d][vo/gpu-next") &&
                             !lower.contains("][v][cplayer] set property:") &&
-                            !lower.contains("][d][ffmpeg]")
+                            !lower.contains("][d][ffmpeg]") &&
+                            !lower.contains("][d][cplayer] run command: define-section") &&
+                            !lower.contains("][d][cplayer] run command: enable-section")
                     }
-                    .takeLast(180)
+                    .takeLast(140)
                     .map { redactUrlsInLine(it) }
                 sb.append("Toplam ham mpv satiri: ${rawLines.size} | Gosterilen: ${importantLines.size}\n")
                 sb.append(importantLines.joinToString("\n"))
@@ -217,7 +218,6 @@ object AppLogger {
         sb.append("--- CIHAZ & EKRAN HDR BILGISI ---\n")
         sb.append("Model: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})\n")
         sb.append("Build: ${Build.DISPLAY} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\n")
-        sb.append("ABI: ${Build.SUPPORTED_ABIS.joinToString(",")}\n")
 
         try {
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -231,13 +231,9 @@ object AppLogger {
             } else {
                 wm.defaultDisplay
             }
-
             if (display != null) {
                 val mode = display.mode
                 sb.append("Ekran: ${mode.physicalWidth}x${mode.physicalHeight} @${String.format(Locale.US, "%.1f", mode.refreshRate)}Hz\n")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    sb.append("isHdr=${display.isHdr}, isWideColorGamut=${display.isWideColorGamut}\n")
-                }
                 val hdrCaps = display.hdrCapabilities
                 if (hdrCaps != null) {
                     @Suppress("DEPRECATION")
@@ -250,14 +246,10 @@ object AppLogger {
                             else -> "Type($type)"
                         }
                     }
-                    sb.append("Supported HDR Types: ${hdrNames.ifEmpty { listOf("NONE") }}\n")
-                    sb.append("Luminance(nits): max=${hdrCaps.desiredMaxLuminance}, avg=${hdrCaps.desiredMaxAverageLuminance}, min=${hdrCaps.desiredMinLuminance}\n")
-                } else {
-                    sb.append("Supported HDR Types: null\n")
+                    sb.append("HDR: ${hdrNames.ifEmpty { listOf("NONE") }} | maxNits=${hdrCaps.desiredMaxLuminance}\n")
                 }
             }
-        } catch (e: Exception) {
-            sb.append("Display sorgu hatasi: ${e.message}\n")
+        } catch (_: Exception) {
         }
 
         return sb.toString()

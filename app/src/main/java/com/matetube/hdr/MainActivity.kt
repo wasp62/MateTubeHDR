@@ -11,6 +11,7 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -191,6 +192,21 @@ class MainActivity : AppCompatActivity() {
         webView.webChromeClient = WebChromeClient()
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val uri = request?.url
+                if (uri != null && uri.host?.contains("googlevideo.com") == true) {
+                    val pot = uri.getQueryParameter("pot")
+                    if (!pot.isNullOrBlank() && pot != YouTubeExtractor.capturedWebPoToken) {
+                        YouTubeExtractor.capturedWebPoToken = pot
+                        AppLogger.i("WEBVIEW", "Gercek Web GVS PO Token yakalandi (len=${pot.length})")
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?

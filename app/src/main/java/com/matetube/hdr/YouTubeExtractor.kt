@@ -177,7 +177,7 @@ object YouTubeExtractor {
     suspend fun extract(context: Context, videoId: String, targetQuality: TargetQuality): ExtractedVideo =
         withContext(Dispatchers.IO) {
             val startMs = System.currentTimeMillis()
-            AppLogger.i("EXTRACT", "=== Basladi videoId=$videoId (hedef=${targetQuality.label}) ===")
+            AppLogger.i("EXTRACT", "=== Basladi videoId=$videoId (hedef=${targetQuality.label}, webPot=${capturedWebPoToken != null}) ===")
 
             val errorLog = mutableListOf<String>()
             var bestPlayableSdr: ExtractedVideo? = null
@@ -284,6 +284,8 @@ object YouTubeExtractor {
                         "youtube:player_client=tv_samsung,tv,web"
                     }
                     ytdlpPlans.add(Triple("ytdlp-cookies", args, cookieExport.file))
+                } else if (!pot.isNullOrBlank()) {
+                    ytdlpPlans.add(Triple("ytdlp-web-pot", "youtube:player_client=mweb,web;po_token=mweb.gvs+$pot,web.gvs+$pot", cookieExport.file))
                 }
                 ytdlpPlans.add(Triple("ytdlp-default", null, if (cookieExport.isLoggedIn) cookieExport.file else null))
 

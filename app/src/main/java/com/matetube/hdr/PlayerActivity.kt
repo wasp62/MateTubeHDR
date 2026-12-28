@@ -224,7 +224,6 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         try {
             MPVLib.create(applicationContext)
 
-            // Clean native log: keep all errors/cplayer/ffmpeg/demux/vd/ad, silence OpenGL pixel-format table spam
             MPVLib.setOptionString("log-file", mpvLogFile.absolutePath)
             MPVLib.setOptionString("msg-level", "all=v,vo/gpu/opengl=warn,vo/gpu-next=info")
 
@@ -340,17 +339,17 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun loadVideoStreams() {
         binding.loadingOverlay.visibility = View.VISIBLE
-        binding.tvLoadingStatus.text = "10-bit HDR akışı çözülüyor..."
+        binding.tvLoadingStatus.text = "10-bit HDR akışı aranıyor ve doğrulanıyor..."
 
         lifecycleScope.launch {
             try {
-                val extracted = YouTubeExtractor.extract(applicationContext, videoId)
-                extractedVideo = extracted
-                binding.tvVideoTitle.text = extracted.title
-
                 val preferred = TargetQuality.fromId(
                     prefs.getInt("target_quality", TargetQuality.Q_1440P60.id)
                 )
+                val extracted = YouTubeExtractor.extract(applicationContext, videoId, preferred)
+                extractedVideo = extracted
+                binding.tvVideoTitle.text = extracted.title
+
                 val chosen = YouTubeExtractor.pickBestStream(extracted.videoStreams, preferred)
                 if (chosen == null) {
                     AppLogger.e("PLAYER", "pickBestStream null dondu")
@@ -365,16 +364,16 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
                 AppLogger.i(
                     "PLAYER",
-                    "Secilen akis: itag=${chosen.formatId} ${chosen.displayLabel()} dr=${chosen.dynamicRange} src=${chosen.sourceClient}"
+                    "Secilen akis: itag=${chosen.formatId} ${chosen.displayLabel()} dr=${chosen.dynamicRange} mode=${chosen.deliveryMode} src=${chosen.sourceClient}"
                 )
                 playStream(chosen, extracted.bestAudio, resumeAtSec = 0.0)
             } catch (e: Exception) {
                 AppLogger.e("PLAYER", "loadVideoStreams basarisiz", e)
                 binding.loadingOverlay.visibility = View.GONE
                 AlertDialog.Builder(this@PlayerActivity)
-                    .setTitle("Akış Çekilemedi")
+                    .setTitle("Akış Doğrulanamadı")
                     .setMessage(
-                        "YouTube akışı alınırken hata oluştu.\n\nDetay:\n${e.localizedMessage}"
+                        "YouTube tüm motorlarda 403/bot engeli verdi.\n\nDetay:\n${e.localizedMessage}"
                     )
                     .setNeutralButton("LOG Göster") { _, _ ->
                         LogViewerDialog.show(this@PlayerActivity)
@@ -389,7 +388,7 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         selectedVideoStream = video
         binding.btnQualityPicker.text = video.displayLabel()
         binding.loadingOverlay.visibility = View.VISIBLE
-        binding.tvLoadingStatus.text = "${video.displayLabel()} hazırlanıyor..."
+        binding.tvLoadingStatus.text = "${video.displayLabel()} yükleniyor..."
         audioAttachedForCurrentVideo = false
         playRequestedAtMs = System.currentTimeMillis()
         lastLoggedStateKey = ""
@@ -411,12 +410,18 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             return
         }
 
-        // Route HTTPS YouTube streams through our local BoringSSL proxy (plain http://127.0.0.1)
-        val localVideoUrl = streamProxy.registerStream("video", video.url, video.userAgent)
-        currentProxyAudioUrl = if (video.isVideoOnly && audio != null) {
-            streamProxy.registerStream("audio", audio.url, audio.userAgent ?: video.userAgent)
+        val targetUrlToLoad: String
+        if (video.deliveryMode == StreamDeliveryMode.HLS_MANIFEST) {
+            video.userAgent?.let { MPVLib.setPropertyString("user-agent", it) }
+            targetUrlToLoad = video.url
+            currentProxyAudioUrl = null
         } else {
-            null
+            targetUrlToLoad = streamProxy.registerStream("video", video)
+            currentProxyAudioUrl = if (video.isVideoOnly && audio != null) {
+                streamProxy.registerStream("audio", audio)
+            } else {
+                null
+            }
         }
 
         if (resumeAtSec > 1.0) {
@@ -425,8 +430,8 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             MPVLib.setPropertyString("start", "none")
         }
 
-        AppLogger.i("PLAYER", "MPV loadfile (proxy): $localVideoUrl resume=${resumeAtSec.toInt()}s")
-        MPVLib.command(arrayOf("loadfile", localVideoUrl, "replace"))
+        AppLogger.i("PLAYER", "MPV loadfile (${video.deliveryMode}): ${AppLogger.sanitizeUrl(targetUrlToLoad)} resume=${resumeAtSec.toInt()}s")
+        MPVLib.command(arrayOf("loadfile", targetUrlToLoad, "replace"))
         MPVLib.setPropertyString("pause", "no")
         scheduleHideControls()
     }
@@ -514,7 +519,6 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     AppLogger.i("MPV_STATE", "$stateKey | cache=$demuxCache | vdec=${vdec.take(36)}")
                 }
 
-                // Attach proxied DASH audio track as soon as video metadata loads
                 val proxyAud = currentProxyAudioUrl
                 if (!audioAttachedForCurrentVideo && duration > 0.0 && !proxyAud.isNullOrBlank()) {
                     audioAttachedForCurrentVideo = true
@@ -533,9 +537,9 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     binding.tvLoadingStatus.text = buildString {
                         append(vid.displayLabel())
                         append(" yükleniyor... (${elapsedSec}s)\n")
-                        append("Proxy:${streamProxy.port} | VO: $voDisplay | Tampon: %$cachePct ($demuxCache)")
+                        append("${vid.deliveryMode} | VO: $voDisplay | Tampon: %$cachePct ($demuxCache)")
                         if (elapsedSec >= 6L) {
-                            append("\nTakılı kaldıysa üstten 'Kalite'de VP9.2 dene veya 'LOG'a bas.")
+                            append("\nTakılı kaldıysa sağ üstten kırmızı 'LOG' butonuna bas.")
                         }
                     }
                 }
