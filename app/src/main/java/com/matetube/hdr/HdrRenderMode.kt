@@ -8,41 +8,41 @@ enum class HdrRenderMode(
     val gpuApi: String,
     val gpuContext: String
 ) {
-    GPU_P3_BALANCED(
+    GPU_BT2390_BALANCED(
         id = 0,
-        label = "Mod 1: HDR Dengeli (P3)",
-        description = "Akıcı 60fps: vo=gpu + Display-P3 + bt.2446a (500 nit panel dengesi)",
+        label = "Mod 1: HDR Dengeli (BT.2390)",
+        description = "Sıfır drop (60fps): Patlama yapmayan ITU-R BT.2390 + Display-P3",
         vo = "gpu",
         gpuApi = "opengl",
         gpuContext = "android"
     ),
-    GPU_P3_VIVID(
+    GPU_HABLE_CINEMA(
         id = 1,
-        label = "Mod 2: HDR Canlı (Spline)",
-        description = "Akıcı 60fps: Yüksek parlaklık ve kontrastlı Spline HDR ton eğrisi",
+        label = "Mod 2: HDR Sinematik (Hable)",
+        description = "Sıfır drop (60fps): Zengin bulut/gökyüzü rengi ve derin siyahlar",
         vo = "gpu",
         gpuApi = "opengl",
         gpuContext = "android"
     ),
-    GPU_HDR10_RAW(
+    GPU_REINHARD_SOFT(
         id = 2,
-        label = "Mod 3: Doğrudan HDR10 (PQ)",
-        description = "Akıcı 60fps: Ham BT.2020 + PQ sinyalini doğrudan HDR penceresine gönderir",
+        label = "Mod 3: HDR Yumuşak (Reinhard)",
+        description = "Sıfır drop (60fps): En yüksek parlak alan koruması (sıfır beyaz patlaması)",
         vo = "gpu",
         gpuApi = "opengl",
         gpuContext = "android"
     ),
-    GPU_NEXT_LITE(
+    GPU_NEXT_TURBO(
         id = 3,
-        label = "Mod 4: Next HDR (Hafif)",
-        description = "Deneysel: Compute shader kapalı (hdr-compute-peak=no) hafif libplacebo",
+        label = "Mod 4: Next HDR (Turbo)",
+        description = "libplacebo BT.2446a (rgb10_a2 + hızlı gamut + LUT 64 ile drop azaltılmış)",
         vo = "gpu-next",
         gpuApi = "opengl",
         gpuContext = "android"
     );
 
     companion object {
-        fun fromId(id: Int): HdrRenderMode = entries.firstOrNull { it.id == id } ?: GPU_P3_BALANCED
+        fun fromId(id: Int): HdrRenderMode = entries.firstOrNull { it.id == id } ?: GPU_BT2390_BALANCED
     }
 }
 

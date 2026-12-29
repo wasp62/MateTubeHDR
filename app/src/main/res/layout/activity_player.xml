@@ -162,7 +162,7 @@
                 android:background="@drawable/bg_pill_gold"
                 android:gravity="center"
                 android:paddingHorizontal="12dp"
-                android:text="Mod 1: HDR Dengeli (P3)"
+                android:text="Mod 1: HDR Dengeli (BT.2390)"
                 android:textColor="@color/oled_black"
                 android:textSize="12sp"
                 android:textStyle="bold" />
