@@ -11,8 +11,8 @@ android {
         applicationId = "com.matetube.hdr"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.5.0-hdr-calibrated"
+        versionCode = 7
+        versionName = "1.6.0-hdr-final"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

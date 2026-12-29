@@ -44,7 +44,7 @@ object AppLogger {
         }
 
         deviceHeaderCache = buildDeviceAndHardwareReport(ctx)
-        i("APP", "MateTube HDR 1.5.0-hdr-calibrated baslatildi")
+        i("APP", "MateTube HDR 1.6.0-hdr-final baslatildi")
     }
 
     fun i(tag: String, msg: String) = append("I", tag, msg)

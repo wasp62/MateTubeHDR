@@ -46,7 +46,7 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var extractedVideo: ExtractedVideo? = null
     private var selectedVideoStream: StreamFormat? = null
     private var currentProxyAudioUrl: String? = null
-    private var currentHdrMode: HdrRenderMode = HdrRenderMode.GPU_BT2390_BALANCED
+    private var currentHdrMode: HdrRenderMode = HdrRenderMode.GPU_HABLE_CINEMA
 
     private var isMpvInitialized: Boolean = false
     private var isSurfaceReady: Boolean = false
@@ -88,15 +88,15 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         enableImmersiveFullscreen()
 
         // One-time schema migration so users updating from v1.3.0 start on smooth Mod 1 (vo=gpu P3)
-        if (prefs.getInt("mode_schema_ver", 0) < 3) {
+        if (prefs.getInt("mode_schema_ver", 0) < 4) {
             prefs.edit()
-                .putInt("mode_schema_ver", 3)
-                .putInt("hdr_render_mode", HdrRenderMode.GPU_BT2390_BALANCED.id)
+                .putInt("mode_schema_ver", 4)
+                .putInt("hdr_render_mode", HdrRenderMode.GPU_HABLE_CINEMA.id)
                 .apply()
         }
 
         currentHdrMode = HdrRenderMode.fromId(
-            prefs.getInt("hdr_render_mode", HdrRenderMode.GPU_BT2390_BALANCED.id)
+            prefs.getInt("hdr_render_mode", HdrRenderMode.GPU_HABLE_CINEMA.id)
         )
         binding.btnHdrMode.text = currentHdrMode.label
 
@@ -421,15 +421,16 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             MPVLib.setOptionString("hdr-compute-peak", "no")
 
             when (mode) {
-                HdrRenderMode.GPU_BT2390_BALANCED -> {
+                HdrRenderMode.GPU_HABLE_BRIGHT -> {
                     MPVLib.setOptionString("target-prim", "display-p3")
                     MPVLib.setOptionString("target-trc", "gamma2.2")
-                    MPVLib.setOptionString("tone-mapping", "bt.2390")
-                    MPVLib.setOptionString("tone-mapping-mode", "hybrid")
+                    MPVLib.setOptionString("tone-mapping", "hable")
+                    MPVLib.setOptionString("tone-mapping-mode", "luma")
                     MPVLib.setOptionString("tone-mapping-max-boost", "1.0")
-                    MPVLib.setOptionString("target-peak", "120")
+                    MPVLib.setOptionString("target-peak", "203")
                 }
                 HdrRenderMode.GPU_HABLE_CINEMA -> {
+                    // EXACT v7 Mod 2 settings — untouched
                     MPVLib.setOptionString("target-prim", "display-p3")
                     MPVLib.setOptionString("target-trc", "gamma2.2")
                     MPVLib.setOptionString("tone-mapping", "hable")
@@ -437,34 +438,23 @@ class PlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     MPVLib.setOptionString("tone-mapping-max-boost", "1.0")
                     MPVLib.setOptionString("target-peak", "150")
                 }
-                HdrRenderMode.GPU_REINHARD_SOFT -> {
+                HdrRenderMode.GPU_REINHARD_LUMA -> {
                     MPVLib.setOptionString("target-prim", "display-p3")
                     MPVLib.setOptionString("target-trc", "gamma2.2")
                     MPVLib.setOptionString("tone-mapping", "reinhard")
                     MPVLib.setOptionString("tone-mapping-param", "0.5")
-                    MPVLib.setOptionString("tone-mapping-mode", "hybrid")
+                    MPVLib.setOptionString("tone-mapping-mode", "luma")
                     MPVLib.setOptionString("tone-mapping-max-boost", "1.0")
-                    MPVLib.setOptionString("target-peak", "120")
+                    MPVLib.setOptionString("target-peak", "150")
                 }
-                HdrRenderMode.GPU_NEXT_TURBO -> {
-                    MPVLib.setOptionString("allow-delayed-peak-detect", "no")
-                    MPVLib.setOptionString("fbo-format", "rgb10_a2")
-                    MPVLib.setOptionString("opengl-pbo", "no")
-                    MPVLib.setOptionString("dither", "no")
-                    MPVLib.setOptionString("deband", "no")
-                    MPVLib.setOptionString("scale", "bilinear")
-                    MPVLib.setOptionString("cscale", "bilinear")
-                    MPVLib.setOptionString("dscale", "bilinear")
-                    MPVLib.setOptionString("correct-downscaling", "no")
-                    MPVLib.setOptionString("linear-downscaling", "no")
-                    MPVLib.setOptionString("sigmoid-upscaling", "no")
-                    MPVLib.setOptionString("gamut-mapping-mode", "desaturate")
-                    MPVLib.setOptionString("tone-mapping-lut-size", "64")
-                    MPVLib.setOptionString("target-colorspace-hint", "no")
+                HdrRenderMode.GPU_MOBIUS_NATURAL -> {
                     MPVLib.setOptionString("target-prim", "display-p3")
                     MPVLib.setOptionString("target-trc", "gamma2.2")
-                    MPVLib.setOptionString("tone-mapping", "bt.2446a")
-                    MPVLib.setOptionString("target-peak", "250")
+                    MPVLib.setOptionString("tone-mapping", "mobius")
+                    MPVLib.setOptionString("tone-mapping-param", "0.3")
+                    MPVLib.setOptionString("tone-mapping-mode", "luma")
+                    MPVLib.setOptionString("tone-mapping-max-boost", "1.0")
+                    MPVLib.setOptionString("target-peak", "180")
                 }
             }
 

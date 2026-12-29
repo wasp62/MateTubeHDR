@@ -8,10 +8,10 @@ enum class HdrRenderMode(
     val gpuApi: String,
     val gpuContext: String
 ) {
-    GPU_BT2390_BALANCED(
+    GPU_HABLE_BRIGHT(
         id = 0,
-        label = "Mod 1: HDR Dengeli (BT.2390)",
-        description = "Sıfır drop (60fps): Patlama yapmayan ITU-R BT.2390 + Display-P3",
+        label = "Mod 1: HDR Canlı (Hable+)",
+        description = "Sıfır drop (60fps): Mod 2 ile aynı film eğrisi, gündüz için biraz daha parlak",
         vo = "gpu",
         gpuApi = "opengl",
         gpuContext = "android"
@@ -19,30 +19,30 @@ enum class HdrRenderMode(
     GPU_HABLE_CINEMA(
         id = 1,
         label = "Mod 2: HDR Sinematik (Hable)",
-        description = "Sıfır drop (60fps): Zengin bulut/gökyüzü rengi ve derin siyahlar",
+        description = "Varsayılan — Sıfır drop (60fps): En dengeli bulut/gökyüzü rengi ve derin siyahlar",
         vo = "gpu",
         gpuApi = "opengl",
         gpuContext = "android"
     ),
-    GPU_REINHARD_SOFT(
+    GPU_REINHARD_LUMA(
         id = 2,
         label = "Mod 3: HDR Yumuşak (Reinhard)",
-        description = "Sıfır drop (60fps): En yüksek parlak alan koruması (sıfır beyaz patlaması)",
+        description = "Sıfır drop (60fps): Renk korumalı (luma) yumuşak parlak alan geçişi",
         vo = "gpu",
         gpuApi = "opengl",
         gpuContext = "android"
     ),
-    GPU_NEXT_TURBO(
+    GPU_MOBIUS_NATURAL(
         id = 3,
-        label = "Mod 4: Next HDR (Turbo)",
-        description = "libplacebo BT.2446a (rgb10_a2 + hızlı gamut + LUT 64 ile drop azaltılmış)",
-        vo = "gpu-next",
+        label = "Mod 4: HDR Doğal (Mobius)",
+        description = "Sıfır drop (60fps): gpu-next yerine akıcı vo=gpu üzerinde doğal ton haritalama",
+        vo = "gpu",
         gpuApi = "opengl",
         gpuContext = "android"
     );
 
     companion object {
-        fun fromId(id: Int): HdrRenderMode = entries.firstOrNull { it.id == id } ?: GPU_BT2390_BALANCED
+        fun fromId(id: Int): HdrRenderMode = entries.firstOrNull { it.id == id } ?: GPU_HABLE_CINEMA
     }
 }
 
